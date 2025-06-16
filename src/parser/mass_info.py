@@ -10,6 +10,8 @@ MSFRAGGER_MODIFICATIONS = {
     "S[316]": 229.1629,
 }
 
+DIANN_MODIFICATIONS = {"UniMod:4": 57.0215}
+
 ELEMENTS = {
     "C": 12.0,
     "H": 1.007825,
