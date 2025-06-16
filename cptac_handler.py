@@ -2,10 +2,11 @@ import concurrent.futures
 import os
 from pathlib import Path
 
-import ion_calculator
 import pymzml
-import utils
 from tqdm import tqdm
+
+import ion_calculator
+import utils
 
 # get all core number from system for multi-processing
 TOTAL_CORES = os.cpu_count()
@@ -296,15 +297,3 @@ def processing_multi_sample(psm_pathes: list, mzml_pathes: list, score_col="MSGF
     total_res = process_multi_parallel(psms_to_path, mzml_to_path, score_col)
 
     return total_res
-
-    drop_dup_res = dict()
-    for row in total_res:
-        key = f"{row[0]}-{row[1]}"
-        if key not in drop_dup_res:
-            drop_dup_res[key] = {"score": -9999, "row": list()}
-        if not row:
-            print("what the fuck", row)
-        if drop_dup_res[key]["score"] < row[2]:
-            drop_dup_res[key]["score"] = row[2]
-            drop_dup_res[key]["row"] = row
-    return drop_dup_res
