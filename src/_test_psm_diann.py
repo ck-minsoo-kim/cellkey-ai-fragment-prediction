@@ -1,4 +1,7 @@
 from parser.psm_diann import DIANNParser
 
 parser = DIANNParser("../data/dia/dia_report.tsv")
-parser.parse()
+for k, v in parser.parse().items():
+    print(k)
+    print(v[0])
+    break
