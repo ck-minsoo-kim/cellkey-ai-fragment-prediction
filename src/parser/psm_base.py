@@ -1,6 +1,13 @@
 import re
 
-from .mass_info import AMINOACID_MASS, DIANN_MODIFICATIONS
+import numpy as np
+
+from .mass_info import (
+    AMINOACID_MASS,
+    DIANN_MODIFICATIONS,
+    ELEMENTS,
+    MSFRAGGER_MODIFICATIONS,
+)
 
 
 class BasePSMParser:
@@ -29,7 +36,14 @@ class BasePSMParser:
 
         return result
 
-    def calc_peptide_mass(self, parsed_seq, mod_mass_dict):
+    def calc_peptide_mass(self, parsed_seq, mass_mod="diann"):
+        if mass_mod == "diann":
+            mod_mass_dict = DIANN_MODIFICATIONS
+        elif mass_mod == "msfragger":
+            mod_mass_dict = MSFRAGGER_MODIFICATIONS
+        else:
+            raise KeyError("no mod mass for this searchengine")
+
         elements_mass = list()
         for aa, mod in parsed_seq:
             mass = AMINOACID_MASS[aa]
@@ -37,3 +51,6 @@ class BasePSMParser:
                 mass = mod_mass_dict.get(mod, 0.0)
             elements_mass.append(mass)
         return elements_mass
+
+    def calc_precursor_mz(self, elements_mass: list, charge: int) -> float:
+        return (sum(elements_mass) + charge * ELEMENTS["H_ion"]) / charge

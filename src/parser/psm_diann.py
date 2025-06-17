@@ -1,6 +1,5 @@
 import csv
 
-from .mass_info import DIANN_MODIFICATIONS
 from .psm_base import BasePSMParser
 
 
@@ -27,8 +26,10 @@ class DIANNParser(BasePSMParser):
                 new_row = {name: row[item] for item, name in using_cols.items()}
 
                 mod_seq_elements = self.parse_modified_sequence(new_row["modified_sequence"])
+                mod_seq_elements_mass = self.calc_peptide_mass(mod_seq_elements, "diann")
                 new_row["mod_seq_elements"] = mod_seq_elements
-                new_row["mod_seq_elements_mass"] = self.calc_peptide_mass(mod_seq_elements, DIANN_MODIFICATIONS)
+                new_row["mod_seq_elements_mass"] = mod_seq_elements_mass
+                new_row["precursor_mz"] = self.calc_precursor_mz(mod_seq_elements_mass, int(new_row["charge"]))
                 res[mzml_name].append(new_row)
 
         return res
