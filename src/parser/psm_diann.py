@@ -16,6 +16,7 @@ class DIANNParser(BasePSMParser):
             "Proteotypic": "unique",
             "CScore": "se_score",
             "MS2.Scan": "scannum",
+            "Precursor.Quantity": "precursor_intensity",
         }
         with open(self.filepath) as fh:
             for row in csv.DictReader(fh, delimiter="\t"):

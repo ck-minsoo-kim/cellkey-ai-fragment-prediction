@@ -2,7 +2,7 @@ import re
 
 import numpy as np
 
-from .mass_info import (
+from mass_info import (
     AMINOACID_MASS,
     DIANN_MODIFICATIONS,
     ELEMENTS,
