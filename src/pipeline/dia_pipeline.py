@@ -34,7 +34,7 @@ def plot_precursor_fragment_pattern(res: dict, mzml_name: str, precursor_id: str
     intensities = []
     labels = []
 
-    for intensity, mz, label, _ in frag_info:
+    for intensity, mz, label, _ in frag_info["ions"]:
         # intensity = np.log(intensity)
         mzs.append(mz)
         # Ion type-based polarity

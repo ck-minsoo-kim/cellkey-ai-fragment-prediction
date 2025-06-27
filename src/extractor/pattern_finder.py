@@ -35,41 +35,77 @@ def find_shared_fragments_for_file(precursors: dict):
     return theo_prec_ions
 
 
-def get_fragment_patterns(mzmls, cache_fname="./frag_deconv_info.pk"):
-    cache_path = Path(cache_fname)
-    if cache_path.exists():
-        print(f"Loading cached fragment scans from {cache_fname}...")
-        with cache_path.open("rb") as f:
-            fragment_deconvolution_info = pickle.load(f)
+def get_fragment_patterns(mzmls, mode="dia", cache_fname="./frag_deconv_info.pk"):
+    if mode == "dia":
+        cache_path = Path(cache_fname)
+        if cache_path.exists():
+            print(f"Loading cached fragment scans from {cache_fname}...")
+            with cache_path.open("rb") as f:
+                fragment_deconvolution_info = pickle.load(f)
+        else:
+            print("Deconvolution scans")
+            fragment_deconvolution_info = fragment_deconvolution(mzmls)
+            print(f"Saving deconv scans to {cache_fname}...")
+            with cache_path.open("wb") as f:
+                pickle.dump(fragment_deconvolution_info, f, protocol=pickle.HIGHEST_PROTOCOL)
+        print("summation scans")
+        fragment_patterns = fragment_summation(fragment_deconvolution_info)
+        return fragment_patterns
+    elif mode == "dda":
+        print("DDA mode: summing MS2 peaks per precursor")
+        return fragment_summation_dda(mzmls)
     else:
-        print("Deconvolution scans")
-        fragment_deconvolution_info = fragment_deconvolution(mzmls)
+        raise ValueError("mode must be 'dia' or 'dda'")
 
-        print(f"Saving deconv scans to {cache_fname}...")
-        with cache_path.open("wb") as f:
-            pickle.dump(fragment_deconvolution_info, f, protocol=pickle.HIGHEST_PROTOCOL)
 
-    print("summation scans")
-    fragment_patterns = fragment_summation(fragment_deconvolution_info)
+def fragment_summation_dda(mzmls: dict, tol_ppm: float = 40.0, min_fragments: int = 1, min_coverage: float = 0.00):
+    res = dict()
+    for mzml_name, precursor_scans in mzmls.items():
+        print(mzml_name)
+        file_res = dict()
+        print(len(precursor_scans), "precursors")
+        for precursor_id, scans in precursor_scans.items():
+            if not scans:
+                print(scans)
+                continue
+            info = scans[0][5]
+            aa_tokens = [tok[0] for tok in info["mod_seq_elements"]]
+            aa_masses = info["mod_seq_elements_mass"]
+            charge_state = int(info["charge"]) - 1
+            b_labels, b_mzs = calculate_ions(aa_tokens, aa_masses, ion_type="b", max_charge=charge_state)
+            y_labels, y_mzs = calculate_ions(aa_tokens, aa_masses, ion_type="y", max_charge=charge_state)
+            labels = b_labels + y_labels
+            mzs = np.array(b_mzs + y_mzs)
 
-    # print("draw png")
-    # # 1) run your summation
-    # # 2) pick the file & precursor you want to debug
-    # mzml_name = list(fragment_patterns.keys())[0]  # or explicitly “sample1.mzML”
-    # precursor_id = "HDIATGATGR2"
+            frag_intensity_sum = np.zeros_like(mzs)
+            frag_mz_sum = np.zeros_like(mzs)
+            frag_count = np.zeros_like(mzs)
+            for scan in scans:
+                scan_intensity = np.array(scan[1])
+                scan_mz = np.array(scan[2])
+                matched_ion_idx, matched_scan_idx = find_ion_matches(mzs, scan_mz, tol_ppm)
+                if len(matched_ion_idx) < min_fragments:
+                    continue
+                for ion_idx, scan_idx in zip(matched_ion_idx, matched_scan_idx):
+                    frag_intensity_sum[ion_idx] += scan_intensity[scan_idx]
+                    frag_mz_sum[ion_idx] += scan_mz[scan_idx]
+                    frag_count[ion_idx] += 1
 
-    # # 3) extract that precursor’s per-scan deconv ratios
-    # info = fragment_patterns[mzml_name][precursor_id]
-    # scan_deconv_list = info["scan_deconv_list"]
+            frag_pattern = []
+            for i, label in enumerate(labels):
+                if frag_count[i] > 0 and frag_intensity_sum[i] > 0:
+                    avg_mz = frag_mz_sum[i] / frag_count[i]
+                    frag_pattern.append([frag_intensity_sum[i], avg_mz, label, i])
+            # --- coverage filter ---
+            if len(frag_pattern) < 2:
+                continue  # 빈 패턴은 저장하지 않음
+            coverage = len([f for f in frag_pattern if f[0] > 0]) / len(labels)
+            if coverage < min_coverage:
+                continue  # coverage 미달 시 해당 precursor pattern 제외
+            file_res[precursor_id] = frag_pattern
+        res[mzml_name] = file_res
 
-    # # 4) get its theoretical label→m/z mapping
-    # theo_cache = find_shared_fragments_for_file(mzmls[mzml_name])
-    # theo_fragments_info = theo_cache[precursor_id]
-
-    # # 5) call your one-off debug plot
-    # plot_cumulative_by_label(scan_deconv_list, theo_fragments_info)
-
-    return fragment_patterns
+    return res
 
 
 def fragment_summation(fragment_deconvolution_info: dict, summary_method: str = "sum", top_n: int = 100):
@@ -78,19 +114,27 @@ def fragment_summation(fragment_deconvolution_info: dict, summary_method: str = 
         print(mzml_name)
         file_res = dict()
         for precursor_id, fragment_scans_info in precursor_fragment_scans.items():
-            # ─── 각 scan에 대해 intensity 합산 기준 스코어 계산 ─────
             scored_scans = []
             for fragment_scan in fragment_scans_info:
                 intensity_sum = float(np.sum(fragment_scan["matched_intensity"]))
                 scored_scans.append((intensity_sum, fragment_scan))
 
-            # ─── intensity 합 기준으로 Top N 선택 ─────
             top_scans = sorted(scored_scans, key=lambda x: x[0], reverse=True)[:top_n]
             top_fragment_scans = [scan for _, scan in top_scans]
 
-            # ─── Top N scan을 기반으로 합산 ─────
+            # precursor별 scan 정보 집계
+            precursor_scan_intensity = {}  # scan_num: 합산 intensity
+
+            # ion별 scan별 intensity 기록
+            ion_scan_numbers = dict()  # ion_index: [scan_num, ...]
+            ion_scan_intensities = dict()  # ion_index: [intensity, ...]
+
             precursor_res = dict()
             for fragment_scan in top_fragment_scans:
+                scan_num = fragment_scan["scan_num"]
+                intensity_sum = float(np.sum(fragment_scan["matched_intensity"]))
+                precursor_scan_intensity[scan_num] = intensity_sum
+
                 matched_labels = fragment_scan["matched_labels"]
                 matched_intensities = fragment_scan["matched_intensity"]
                 matched_ion_index = fragment_scan["matched_ion_idx"]
@@ -101,17 +145,29 @@ def fragment_summation(fragment_deconvolution_info: dict, summary_method: str = 
                     ion_index = int(matched_ion_index[idx])
                     ion_mofz = matched_scan_mofz[idx]
                     ion_intensity = matched_intensities[idx]
-
                     int_ratio = deconv_ratio[matched_label]
                     ion_intensity = ion_intensity * int_ratio
 
-                    precursor_res.setdefault(ion_index, [0, 0, "", ion_index])
+                    if ion_index not in precursor_res:
+                        precursor_res[ion_index] = [0, 0, "", ion_index]
+                        ion_scan_numbers[ion_index] = []
+                        ion_scan_intensities[ion_index] = []
+
                     precursor_res[ion_index][0] += ion_intensity
                     precursor_res[ion_index][1] = ion_mofz
                     precursor_res[ion_index][2] = matched_label
+                    ion_scan_numbers[ion_index].append(scan_num)
+                    ion_scan_intensities[ion_index].append(ion_intensity)
 
             sorted_values = [precursor_res[k] for k in sorted(precursor_res.keys())]
-            file_res[precursor_id] = sorted_values
+            if sorted_values:
+                file_res[precursor_id] = {
+                    "ions": sorted_values,
+                    "scan_numbers": list(precursor_scan_intensity.keys()),
+                    "scan_total_intensities": list(precursor_scan_intensity.values()),
+                    "ion_scan_numbers": {k: ion_scan_numbers[k] for k in sorted(ion_scan_numbers.keys())},
+                    "ion_scan_intensities": {k: ion_scan_intensities[k] for k in sorted(ion_scan_intensities.keys())},
+                }
 
         res[mzml_name] = file_res
 

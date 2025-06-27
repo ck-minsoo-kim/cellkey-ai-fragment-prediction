@@ -1,13 +1,12 @@
 import math
-import re
 from bisect import bisect_left, bisect_right
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from mass_info import AMINOACID_MASS, ELEMENTS
+from mass_info import ELEMENTS
 
 
 def calculate_ions(
