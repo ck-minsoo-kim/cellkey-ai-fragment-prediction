@@ -6,3 +6,9 @@ test.txt
 bin/
 data/
 old/
+*.csv
+*.parquet
+*.pk
+*.pkl
+*.tsv
+outputs/

@@ -5,8 +5,6 @@ from multiprocessing import Pool
 import pymzml
 import tqdm
 
-from mass_info import ELEMENTS
-
 
 def _worker(args):
     mzml_file, interest_rt, mode = args
@@ -26,7 +24,6 @@ def mzml_handler(mzml_dir: str, psms: dict, interests: dict, n_jobs: int = 4, mo
                 print("Found matching mzML file:", mzml_path, mzml_filename)
                 tasks.append((mzml_path, interests[mzml_filename], mode))
                 break
-        break
     with Pool(n_jobs) as pool:
         results = pool.map(_worker, tasks)
     return {mzml_file: result for mzml_file, result in results}
@@ -53,8 +50,13 @@ def find_peaks(mzml_file, interest, mode="dia", rt_tol=0.25):
             target_mz = spectrum.get("isolation window target m/z")
             lo_off = spectrum.get("isolation window lower offset")
             up_off = spectrum.get("isolation window upper offset")
-            window_lower = target_mz - lo_off
-            window_upper = target_mz + up_off
+            # print(mzml_file, spectrum.index, spectrum, target_mz, lo_off, up_off, scan_rt)
+            try:
+                window_lower = target_mz - lo_off
+                window_upper = target_mz + up_off
+            except TypeError:
+                print(mzml_file, spectrum.index, spectrum, target_mz, lo_off, up_off, scan_rt)
+                break
 
             # 2) RT tol + m/z window 둘 다 만족하는 후보만 필터링
             window_candidates = []
