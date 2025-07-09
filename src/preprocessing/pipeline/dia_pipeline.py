@@ -4,10 +4,9 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+from extractor import pattern_finder
 from intervaltree import IntervalTree
 from matplotlib.colors import LogNorm
-
-from extractor import pattern_finder
 
 
 def plot_precursor_fragment_pattern(res: dict, mzml_name: str, precursor_id: str):
@@ -65,7 +64,8 @@ def plot_precursor_fragment_pattern(res: dict, mzml_name: str, precursor_id: str
     plt.savefig("./final_plot.png")
 
 
-def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, core=4, cache_fname="mzmls.pkl"):
+def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, rt_tol, core=4):
+    cache_fname = f"{psm_path}.mzml.pkl"
     cache_path = Path(cache_fname)
 
     # 1) 캐시 파일이 있으면 PSM parsing 없이 바로 로드
@@ -77,10 +77,10 @@ def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, core=4, c
         # 2) 캐시가 없으면 기존 흐름: PSM 파싱 → interest_rt 생성 → mzML 처리
         print("Parsing PSM data and building interest RTs...")
         psm_data = psm_parser_cls(psm_path).parse()
-        interest_rts = {mzml_name: interest_rt_constructor(psm_data[mzml_name]) for mzml_name in psm_data}
+        interest_rts = {mzml_name: interest_rt_constructor(psm_data[mzml_name], rt_tol) for mzml_name in psm_data}
 
         print("Running mzML handler and building mzmls...")
-        mzmls = mzml_parser.mzml_handler(mzml_dir, psm_data, interest_rts, core)
+        mzmls = mzml_parser.mzml_handler(mzml_dir, psm_data, interest_rts, core, rt_tol)
 
         print(f"Saving mzmls to {cache_fname}...")
         with cache_path.open("wb") as f:
@@ -94,9 +94,9 @@ def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, core=4, c
     #     plot_zoomed_occupancy_with_random_ids(parsed_scans)
 
     # 3) 이후 단계: 캐시에서 로드되든 새로 생성되든 mzmls 이용해서 각 precursor별로 fragment ion 얻어내기
-    res = pattern_finder.get_fragment_patterns(mzmls)
+    res = pattern_finder.get_fragment_patterns(mzmls, psm_path, core)
 
-    plot_precursor_fragment_pattern(res, "../data/dia/CC20170118_SAM_Specter_Ecolidigest_DIA_01.mzML", "HDIATGATGR2")
+    # plot_precursor_fragment_pattern(res, "../data/dia/CC20170118_SAM_Specter_Ecolidigest_DIA_01.mzML", "HDIATGATGR2")
 
     return res
 

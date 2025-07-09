@@ -33,8 +33,9 @@ def find_shared_fragments_for_file(precursors: dict):
     return theo_prec_ions
 
 
-def get_fragment_patterns(mzmls, mode="dia", cache_fname="./frag_deconv_info.pk"):
+def get_fragment_patterns(mzmls, psm_path, n_jobs, mode="dia"):
     if mode == "dia":
+        cache_fname = f"{psm_path}_fragment_deconv.pkl"
         cache_path = Path(cache_fname)
         if cache_path.exists():
             print(f"Loading cached fragment scans from {cache_fname}...")
@@ -42,12 +43,12 @@ def get_fragment_patterns(mzmls, mode="dia", cache_fname="./frag_deconv_info.pk"
                 fragment_deconvolution_info = pickle.load(f)
         else:
             print("Deconvolution scans")
-            fragment_deconvolution_info = fragment_deconvolution(mzmls)
+            fragment_deconvolution_info = fragment_deconvolution(mzmls, n_jobs=n_jobs)
             print(f"Saving deconv scans to {cache_fname}...")
             with cache_path.open("wb") as f:
                 pickle.dump(fragment_deconvolution_info, f, protocol=pickle.HIGHEST_PROTOCOL)
         print("summation scans")
-        fragment_patterns = fragment_summation(fragment_deconvolution_info)
+        fragment_patterns = fragment_summation(fragment_deconvolution_info, top_n=100, n_jobs=n_jobs)
         return fragment_patterns
     elif mode == "dda":
         print("DDA mode: summing MS2 peaks per precursor")

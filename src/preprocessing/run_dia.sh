@@ -13,4 +13,6 @@ python main.py \
   --psm "$PSM_PATH" \
   --mzml "$MZML_DIR" \
   --engine "$ENGINE" \
-  --core $CORE
+  --core $CORE \
+  --output_dir "" \
+  --rt_tol 0.25 \

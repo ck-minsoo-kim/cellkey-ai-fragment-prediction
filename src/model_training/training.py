@@ -69,7 +69,7 @@ class Pep2FragModel(nn.Module):
         esm_hidden = self.esm.config.hidden_size  # 예: 640
         self.proj = nn.Linear(esm_hidden + charge_dim, d_model)
 
-        self.decoder = nn.TransformerEncoder(nn.TransformerEncoderLayer(d_model, nhead), num_layers)
+        self.encoder = nn.TransformerEncoder(nn.TransformerEncoderLayer(d_model, nhead), num_layers)
         self.head = nn.Linear(d_model, out_dim)
 
     def forward(self, pep_seqs, charges):
@@ -84,9 +84,35 @@ class Pep2FragModel(nn.Module):
         x = torch.cat([esm_vec, charge_vec], dim=-1)  # [B, H+charge_dim]
         x = self.proj(x).unsqueeze(1)  # [B, 1, d_model]
 
-        x = self.decoder(x)
+        x = self.encoder(x)
         out = self.head(x.squeeze(1))  # [B, out_dim]
         return out
+
+
+# class Pep2FragModel(nn.Module):
+#     def __init__(self, esm_model_name, d_model=512, nhead=8, num_layers=4, out_dim=30, charge_dim=64):
+#         super().__init__()
+#         self.esm = EsmModel.from_pretrained(esm_model_name)
+#         self.tokenizer = EsmTokenizer.from_pretrained(esm_model_name)
+#         self.charge_embed = nn.Embedding(10, charge_dim)  # 1~9 charge 가정
+
+#         esm_hidden = self.esm.config.hidden_size  # 예: 640, 1280 등
+#         self.proj = nn.Linear(esm_hidden + charge_dim, d_model)
+#         self.head = nn.Linear(d_model, out_dim)
+
+#     def forward(self, pep_seqs, charges):
+#         # pep_seqs: list[str], charges: tensor[int]
+#         tokens = self.tokenizer(pep_seqs, return_tensors="pt", padding=True, truncation=False)
+#         tokens = {k: v.to(self.esm.device) for k, v in tokens.items()}
+
+#         with torch.no_grad():
+#             esm_vec = self.esm(**tokens).last_hidden_state[:, 0, :]  # [B, esm_hidden], CLS 벡터
+
+#         charge_vec = self.charge_embed(charges.to(self.esm.device))  # [B, charge_dim]
+#         x = torch.cat([esm_vec, charge_vec], dim=-1)  # [B, esm_hidden+charge_dim]
+#         x = self.proj(x)  # [B, d_model]
+#         out = self.head(x)  # [B, out_dim]
+#         return out
 
 
 def pcc_loss(pred, target, mask):
@@ -129,15 +155,15 @@ def main(cfg: DictConfig):
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.train.lr)
     out_dim = train_ds.max_len
-    pcc = torchmetrics.PearsonCorrCoef(num_outputs=out_dim).to(accelerator.device)
-    mae = torchmetrics.MeanAbsoluteError().to(accelerator.device)
+    # pcc = torchmetrics.PearsonCorrCoef(num_outputs=out_dim).to(accelerator.device)
+    # mae = torchmetrics.MeanAbsoluteError().to(accelerator.device)
 
     model, optimizer, train_loader, val_loader = accelerator.prepare(model, optimizer, train_loader, val_loader)
 
     # 학습
     for epoch in range(cfg.train.epochs):
-        pcc.reset()
-        mae.reset()
+        # pcc.reset()
+        # mae.reset()
         model.train()
         for pep, charge, frag, mask in train_loader:
             pred = model(pep, charge)

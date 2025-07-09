@@ -1,7 +1,6 @@
 import re
 
 import numpy as np
-
 from mass_info import (
     AMINOACID_MASS,
     DIANN_MODIFICATIONS,
@@ -13,6 +12,7 @@ from mass_info import (
 class BasePSMParser:
     def __init__(self, filepath: str):
         self.filepath = filepath
+        self.filename = filepath.split("/")[-1]  # Extract filename from path
 
     def parse(self) -> dict[list[dict]]:
         """

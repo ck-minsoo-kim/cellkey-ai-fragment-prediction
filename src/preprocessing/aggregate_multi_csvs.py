@@ -57,6 +57,10 @@ def main(input_glob="*.csv", output="aggregated_precursors.parquet", n_workers=8
             for seq, charge, agg_vec in results
         ]
     )
+
+    df_out.to_parquet(output, index=False)
+    print(f"[✓] Aggregated data saved to {output}, length: {len(df_out)}")
+
     # Train/test split
     np.random.seed(random_seed)
     idx = np.random.permutation(len(df_out))
@@ -70,7 +74,9 @@ def main(input_glob="*.csv", output="aggregated_precursors.parquet", n_workers=8
 
     df_out.iloc[train_idx].to_parquet(train_path, index=False)
     df_out.iloc[test_idx].to_parquet(test_path, index=False)
-    print(f"[✓] Train saved to {train_path}, test saved to {test_path}")
+    print(
+        f"[✓] Train saved to {train_path} length: {len(df_out.iloc[train_idx])}, test saved to {test_path} length: {len(df_out.iloc[test_idx])}"
+    )
 
 
 if __name__ == "__main__":

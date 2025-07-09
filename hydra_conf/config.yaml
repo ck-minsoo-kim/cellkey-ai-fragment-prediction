@@ -1,8 +1,8 @@
 project: pep2frag_project
 
 data:
-  train_csv: ${hydra:runtime.cwd}/ecoli_aggregated_precursors_train.parquet
-  val_csv: ${hydra:runtime.cwd}/ecoli_aggregated_precursors_val.parquet
+  train_csv: ${hydra:runtime.cwd}/MSV000084531_aggregated_precursors_train.parquet
+  val_csv: ${hydra:runtime.cwd}/MSV000084531_aggregated_precursors_val.parquet
 
 
 train:
