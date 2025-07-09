@@ -9,4 +9,5 @@ old/
 *.pk
 *.pkl
 *.tsv
-/data
+data/raw/
+data/interim/
