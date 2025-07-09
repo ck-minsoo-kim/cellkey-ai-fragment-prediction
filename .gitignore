@@ -1,14 +1,12 @@
-data/
 __pycache__/
 .DS_Store
 park_code/
 test.txt
 bin/
-data/
 old/
 *.csv
 *.parquet
 *.pk
 *.pkl
 *.tsv
-outputs/
+/data
