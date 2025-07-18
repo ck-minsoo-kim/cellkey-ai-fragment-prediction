@@ -38,16 +38,18 @@ def plot_precursor_xic(
         return
 
     # 2. 그릴 precursor 선정 (맨 앞 1개 + 랜덤 N개)
-    idxs = [0]
-    if len(precursors) > 1:
-        idxs += random.sample(range(1, len(precursors)), min(n_random, len(precursors) - 1))
+    # idxs = [0]
+    # if len(precursors) > 1:
+    #     idxs += random.sample(range(1, len(precursors)), min(n_random, len(precursors) - 1))
 
-    for i in idxs:
+    for i in range(len(precursors)):
         row = precursors[i]
         precursor_id = row["precursor_id"]
         ion_labels = row["ion_label"].split(",")
         ion_scan_numbers = row["ion_scan_numbers"].split(";")
         ion_scan_intensities = row["ion_scan_intensities"].split(";")
+
+        precursor_intensity = row.get("precursor_intensity", "").split(";")
 
         plt.figure(figsize=(8, 5))
         for label, scans_str, ints_str in zip(ion_labels, ion_scan_numbers, ion_scan_intensities):
@@ -66,6 +68,21 @@ def plot_precursor_xic(
                 zipped = sorted(zip(x, intensities))
                 x, intensities = zip(*zipped)
             plt.plot(x, intensities, marker="o", label=label)
+
+        # precursor intensity도 추가
+        if precursor_intensity:
+            precursor_intensity = [float(x) for i, x in enumerate(precursor_intensity)]
+            plt.plot(
+                x,
+                precursor_intensity[: len(x)],
+                marker="x",
+                linestyle="--",
+                color="black",
+                label="Precursor Intensity",
+            )
+        else:
+            print(f"Warning: Precursor intensity data missing or length mismatch for {precursor_id}")
+            print(f"Expected length: {len(x)}, Got: {len(precursor_intensity)}")
 
         plt.title(f"Precursor: {precursor_id}")
         plt.xlabel(xlabel)

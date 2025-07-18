@@ -2,8 +2,10 @@ import glob
 import os
 import pickle
 import re
+import time
 from multiprocessing import Pool
 
+import psutil
 import pymzml
 import tqdm
 
@@ -24,7 +26,44 @@ def _worker(args):
     with open(cache_path, "wb") as f:
         pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
     print(f"[DONE] Saved {cache_path}")
+
+    # ms1_scannum_info를 활용해서 mzml에서 precursor intensity의 XIC 패턴 추출
+
     return mzml_file, cache_path
+
+
+def dynamic_pool_worker(tasks, est_mem_per_job_gb=4, max_mem_gb=None):
+    """
+    tasks: [(mzml_path, ...), ...]
+    est_mem_per_job_gb: mzML 1개 처리에 필요한 예상 메모리(GB)
+    max_mem_gb: 시스템 전체 사용 가능한 메모리(GB), None이면 전체 메모리 사용
+    """
+    results = []
+    running = []
+    pool = Pool()  # 워커 수 제한 없이 생성
+
+    if max_mem_gb is None:
+        max_mem_gb = psutil.virtual_memory().total / 1024**3 * 0.8  # 전체 메모리의 80% 사용
+
+    for task in tasks:
+        # 메모리 여유가 있을 때만 워커 추가
+        while True:
+            avail_gb = psutil.virtual_memory().available / 1024**3
+            running = [r for r in running if not r.ready()]
+            # 현재 실행 중인 워커 수에 따라 메모리 사용량 계산
+            if avail_gb > est_mem_per_job_gb * (len(running) + 1) and len(running) * est_mem_per_job_gb < max_mem_gb:
+                r = pool.apply_async(_worker, (task,))
+                running.append(r)
+                break
+            else:
+                time.sleep(3)  # 3초 대기 후 다시 체크
+
+    # 결과 수집
+    for r in running:
+        results.append(r.get())
+    pool.close()
+    pool.join()
+    return results
 
 
 def mzml_handler(
@@ -42,8 +81,6 @@ def mzml_handler(
     이미 pkl이 있으면 brute_force=False일 때는 건너뜀.
     """
     tasks = []
-    if cache_dir is None:
-        cache_dir = os.path.join(mzml_dir, "mzml_cache")
     os.makedirs(cache_dir, exist_ok=True)
 
     for mzml_filename in psms.keys():
@@ -55,10 +92,7 @@ def mzml_handler(
                 print(f"[INFO] Matched mzML file: {mzml_path} <-> {mzml_filename}")
                 tasks.append((mzml_path, interests[mzml_filename], mode, rt_tol, cache_dir, brute_force))
 
-    with Pool(n_jobs) as pool:
-        results = pool.map(_worker, tasks)
-
-    # 각 mzML별 pkl 경로를 반환
+    results = dynamic_pool_worker(tasks)
     return {mzml_file: cache_path for mzml_file, cache_path in results}
 
 
@@ -77,6 +111,8 @@ def find_peaks(mzml_file, interest, mode, rt_tol):
         if spectrum.ms_level != 2:
             continue
 
+        scan_num = spectrum.ID  # index와 다름
+        ms1_scan_num = int(spectrum.precursors[0])
         if mode == "dia":
             # DIA: RT 기반으로 후보 PSM 필터링
             scan_rt = spectrum.scan_time_in_minutes()
@@ -108,7 +144,6 @@ def find_peaks(mzml_file, interest, mode, rt_tol):
                 continue
         elif mode == "dda":
             # DDA: scan number만으로 필터링
-            scan_num = spectrum.ID
             scan_rt = -1  # DDA에서는 RT 정보가 없으므로 -1로 설정
             if scan_num not in interest:
                 continue
@@ -127,8 +162,8 @@ def find_peaks(mzml_file, interest, mode, rt_tol):
         scan_intensities = spectrum.i
         scan_mz = spectrum.mz
         scan_energy = spectrum.get("collision energy")
-        scan_num = spectrum.index
-        collision_energy = spectrum.get("collision energy")
+
+        ms1_scan_num = int(spectrum.precursors[0])
 
         for psm in window_candidates:
             pid = psm["id"]
@@ -143,8 +178,8 @@ def find_peaks(mzml_file, interest, mode, rt_tol):
                 precursor_ratio[pid],
                 len(window_candidates),
                 window_psmids,
-                collision_energy,
                 instrument_name,
+                ms1_scan_num,
             ]
             res.setdefault(pid, []).append(frag_pattern)
 

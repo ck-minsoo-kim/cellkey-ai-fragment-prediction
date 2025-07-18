@@ -5,7 +5,8 @@ from glob import glob
 
 def bulk_run(psm_root, mzml_root, output_root, engine="diann", mode="dia"):
     # report.tsv가 실제로 존재하는 모든 경로 탐색
-    report_paths = glob(os.path.join(psm_root, "*", "*", "report.tsv"))
+    report_paths = glob(os.path.join(psm_root, "*", "*", "*report.tsv"))
+    print(report_paths)
     for psm_path in report_paths:
         # project_name 추출
         project = os.path.basename(os.path.dirname(os.path.dirname(psm_path)))

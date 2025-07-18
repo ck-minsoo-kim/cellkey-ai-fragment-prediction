@@ -11,3 +11,4 @@ old/
 *.tsv
 data/raw/
 data/interim/
+/outputs

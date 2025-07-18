@@ -60,6 +60,7 @@ def add_scaninfo_to_csv(res: dict, output_dir: str = "."):
             scan_total_intensities = info.get("scan_total_intensities", [])
             ion_scan_numbers = info.get("ion_scan_numbers", {})
             ion_scan_intensities = info.get("ion_scan_intensities", {})
+            precursor_intensity = info.get("precursor_intensities", {})
             ion_entries = info.get("ions", [])
             ion_indices = [str(ion_index) for _, _, _, ion_index in ion_entries]
             ion_scan_numbers_strs = []
@@ -73,6 +74,9 @@ def add_scaninfo_to_csv(res: dict, output_dir: str = "."):
             df.loc[idx, "scan_total_intensities"] = "|".join(str(x) for x in scan_total_intensities)
             df.loc[idx, "ion_scan_numbers"] = ";".join(ion_scan_numbers_strs)
             df.loc[idx, "ion_scan_intensities"] = ";".join(ion_scan_intensities_strs)
+            df.loc[idx, "precursor_intensity"] = ";".join(
+                f"{precursor_intensity}" for precursor_intensity in precursor_intensity
+            )
         df.to_csv(f"{csv_path}.scaninfo.csv", index=False)
         print(f"Updated with scaninfo: {csv_path}")
 

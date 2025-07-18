@@ -1,8 +1,12 @@
 import concurrent.futures
+import os
 import pickle
+import time
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
+import psutil
 import tqdm
 
 from .ion_calculator import calculate_ions, find_ion_matches
@@ -33,26 +37,17 @@ def find_shared_fragments_for_file(precursors: dict):
     return theo_prec_ions
 
 
-def get_fragment_patterns(mzmls, psm_path, n_jobs, mode="dia"):
+def get_fragment_patterns(mzml_pkl_map: dict, psm_path: Path, n_jobs, mode="dia", cache_dir=""):
+    # mzml_pkl_map: {mzml_file: pkl_path}
     if mode == "dia":
-        cache_fname = f"{psm_path}_fragment_deconv.pkl"
-        cache_path = Path(cache_fname)
-        if cache_path.exists():
-            print(f"Loading cached fragment scans from {cache_fname}...")
-            with cache_path.open("rb") as f:
-                fragment_deconvolution_info = pickle.load(f)
-        else:
-            print("Deconvolution scans")
-            fragment_deconvolution_info = fragment_deconvolution(mzmls, n_jobs=n_jobs)
-            print(f"Saving deconv scans to {cache_fname}...")
-            with cache_path.open("wb") as f:
-                pickle.dump(fragment_deconvolution_info, f, protocol=pickle.HIGHEST_PROTOCOL)
+        print("Deconvolution scans")
+        fragment_deconvolution_info = fragment_deconvolution(mzml_pkl_map, n_jobs=n_jobs, deconv_cache_dir=cache_dir)
         print("summation scans")
         fragment_patterns = fragment_summation(fragment_deconvolution_info, top_n=100, n_jobs=n_jobs)
         return fragment_patterns
     elif mode == "dda":
         print("DDA mode: summing MS2 peaks per precursor")
-        return fragment_summation_dda(mzmls)
+        return fragment_summation_dda(mzml_pkl_map)
     else:
         raise ValueError("mode must be 'dia' or 'dda'")
 
@@ -60,7 +55,7 @@ def get_fragment_patterns(mzmls, psm_path, n_jobs, mode="dia"):
 def fragment_summation_worker(args):
     mzml_name, precursor_fragment_scans, summary_method, top_n = args
     file_res = dict()
-    for precursor_id, fragment_scans_info in precursor_fragment_scans.items():
+    for precursor_id, (fragment_scans_info, precursor_pattern) in precursor_fragment_scans.items():
         scored_scans = []
         for fragment_scan in fragment_scans_info:
             intensity_sum = float(np.sum(fragment_scan["matched_intensity"]))
@@ -103,6 +98,36 @@ def fragment_summation_worker(args):
                 ion_scan_intensities[ion_index].append(ion_intensity)
 
         sorted_values = [precursor_res[k] for k in sorted(precursor_res.keys())]
+
+        # compare ms2 fragment pattern to ms1 pattern and filter out if similarity is below 0.5 pcc
+        ms2_fragment_pattern = np.array([scan[0] for scan in sorted_values]).flatten()
+        try:
+            ms1_pattern_ori = np.array(precursor_pattern[precursor_id])
+        except ValueError:
+            print(f"[MS1 Filter] Precursor {precursor_id} has non-numeric MS1 pattern, skipping...")
+            print(precursor_pattern[precursor_id])
+        # print(ms1_pattern)
+        try:
+            ms1_pattern = ms1_pattern_ori.flatten()
+        except ValueError:
+            print(f"[MS1 Filter] Precursor {precursor_id} has non-numeric MS1 pattern, skipping...")
+            print(ms1_pattern, ms2_fragment_pattern)
+            print(ms1_pattern.shape, ms2_fragment_pattern.shape)
+            assert False, f"Non-numeric MS1 pattern for precursor {precursor_id}: {ms1_pattern}"
+
+        # MS1 pattern filtering
+        if len(ms1_pattern) < 2 or len(ms2_fragment_pattern) < 2:
+            continue
+        if len(ms1_pattern) != len(ms2_fragment_pattern):
+            # print(
+            #     f"[MS1 Filter] Precursor {precursor_id} has different length MS1 {len(ms1_pattern)} and MS2 patterns {len(ms2_fragment_pattern)}, skipping..."
+            # )
+            continue
+        pcc = np.corrcoef(ms1_pattern, ms2_fragment_pattern)[0, 1]
+        if pcc < 0.3:
+            print(f"Precursor {precursor_id} has low PCC ({pcc:.2f}), skipping...")
+            continue
+
         if sorted_values:
             file_res[precursor_id] = {
                 "ions": sorted_values,
@@ -110,6 +135,7 @@ def fragment_summation_worker(args):
                 "scan_total_intensities": list(precursor_scan_intensity.values()),
                 "ion_scan_numbers": {k: ion_scan_numbers[k] for k in sorted(ion_scan_numbers.keys())},
                 "ion_scan_intensities": {k: ion_scan_intensities[k] for k in sorted(ion_scan_intensities.keys())},
+                "precursor_intensities": ms1_pattern,
             }
     return mzml_name, file_res
 
@@ -129,7 +155,9 @@ def fragment_summation(
 
 
 def fragment_summation_dda_worker(args):
-    mzml_name, precursor_scans, tol_ppm, min_fragments, min_coverage = args
+    mzml_name, pkl_path, tol_ppm, min_fragments, min_coverage = args
+    with open(pkl_path, "rb") as f:
+        precursor_scans = pickle.load(f)
     file_res = dict()
     print(mzml_name)
     print(len(precursor_scans), "precursors")
@@ -178,18 +206,52 @@ def fragment_summation_dda(
     mzmls: dict, tol_ppm: float = 40.0, min_fragments: int = 1, min_coverage: float = 0.00, n_jobs: int = 4
 ):
     res = dict()
-    args_list = [
-        (mzml_name, precursor_scans, tol_ppm, min_fragments, min_coverage)
-        for mzml_name, precursor_scans in mzmls.items()
-    ]
+    args_list = [(mzml_name, pkl_path, tol_ppm, min_fragments, min_coverage) for mzml_name, pkl_path in mzmls.items()]
     with concurrent.futures.ProcessPoolExecutor(max_workers=n_jobs) as executor:
         for mzml_name, file_res in executor.map(fragment_summation_dda_worker, args_list):
             res[mzml_name] = file_res
     return res
 
 
+def get_ms1_pattern(precursor_scans_info, tol_ppm):
+    """
+    Get MS1 intensity pattern from precursor scans info.
+    Returns:
+        ms1_pattern: { precursor_id: List[(scan_num, scan_intensity, scan_mofz, scan_energy, scan_rt, psm_info)] }
+    """
+    ms1_pattern = {}
+    for precursor_id, scans in precursor_scans_info.items():
+        theo_precursor_mz = scans[0][5]["precursor_mz"]
+        ms1_pattern[precursor_id] = []
+        for scan in scans:
+            scan_intensity = scan[1]
+            scan_mofz = scan[2]
+            # if scan_mofz is in the precursor mz tolerence, records on ms1_pattern
+            matched_ion_idx, matched_scan_idx = find_ion_matches(np.array([theo_precursor_mz]), scan_mofz, tol_ppm)
+            if matched_ion_idx:
+                matched_intensity = max(scan_intensity[matched_scan_idx])
+                ms1_pattern[precursor_id].append(matched_intensity)
+
+    return ms1_pattern
+
+
 def fragment_deconvolution_worker(args):
-    mzml_name, precursor_scans_info, tol_ppm, frag_ratio_thresh, min_fragments, min_coverage = args
+    mzml_name, pkl_path, tol_ppm, frag_ratio_thresh, min_fragments, min_coverage = args
+    with open(pkl_path, "rb") as f:
+        precursor_scans_info = pickle.load(f)
+
+    ms1_cache_path = pkl_path.replace(".pkl", "_ms1.pkl")
+    if os.path.exists(ms1_cache_path):
+        with open(ms1_cache_path, "rb") as f:
+            precursor_ms1_pattern = pickle.load(f)
+        print(f"[DECONV] Loaded MS1 pattern from cache: {ms1_cache_path}")
+    else:
+        print(f"getting MS1 pattern for {mzml_name}")
+        precursor_ms1_pattern = get_ms1_pattern(precursor_scans_info, tol_ppm)
+        print(f"precursor_ms1_patterns: {len(precursor_ms1_pattern)} precursors")
+        with open(ms1_cache_path, "wb") as f:
+            pickle.dump(precursor_ms1_pattern, f, protocol=pickle.HIGHEST_PROTOCOL)
+
     theo_prec_ions = find_shared_fragments_for_file(precursor_scans_info)
     file_dict = {}
 
@@ -199,7 +261,7 @@ def fragment_deconvolution_worker(args):
         total_scan_info = list()
 
         for scan in parsed_scans:
-            shared_precursors: list = scan[-1]
+            shared_precursors: list = scan[9]
             scan_num = scan[0]
             scan_intensity = scan[1]
             scan_mofz = scan[2]
@@ -237,29 +299,89 @@ def fragment_deconvolution_worker(args):
                     "deconv_ratio": {str(k): v for k, v in deconv_ratio.items()},
                 }
             )
-        file_dict[precursor_id] = total_scan_info
+        file_dict[precursor_id] = (total_scan_info, precursor_ms1_pattern)
     return mzml_name, file_dict
 
 
 def fragment_deconvolution(
-    mzmls: dict,
+    mzml_pkl_map: dict,
     tol_ppm: float = 20.0,
     frag_ratio_thresh: float = 0.01,
     min_fragments: int = 5,
     min_coverage: float = 0.15,
     n_jobs: int = 4,
+    est_mem_per_job_gb: int = 4,
+    max_mem_gb: int = None,
+    deconv_cache_dir: str = None,
 ):
-    """
-    Process DIA scans for each precursor to identify and filter high-quality
-    deconvoluted fragment peaks. (병렬 처리)
-    """
-    results = {}
+    args_list = []
+    cached_results = {}
 
-    args_list = [
-        (mzml_name, precursor_scans_info, tol_ppm, frag_ratio_thresh, min_fragments, min_coverage)
-        for mzml_name, precursor_scans_info in mzmls.items()
-    ]
-    with concurrent.futures.ProcessPoolExecutor(max_workers=n_jobs) as executor:
-        for mzml_name, file_dict in executor.map(fragment_deconvolution_worker, args_list):
-            results[mzml_name] = file_dict
+    for mzml_name, pkl_path in mzml_pkl_map.items():
+        base = os.path.splitext(os.path.basename(mzml_name))[0]
+        cache_path = os.path.join(deconv_cache_dir, f"{base}_deconv.pkl") if deconv_cache_dir is not None else None
+
+        if cache_path and os.path.exists(cache_path):
+            with open(cache_path, "rb") as f:
+                cached_results[mzml_name] = pickle.load(f)
+            print(f"[DECONV] Loaded cache: {cache_path}")
+        else:
+            args_list.append((mzml_name, pkl_path, tol_ppm, frag_ratio_thresh, min_fragments, min_coverage))
+
+    results = cached_results
+
+    if args_list:
+        computed_results = safe_executor_map(fragment_deconvolution_worker, args_list, est_mem_per_job_gb, max_mem_gb)
+
+        if deconv_cache_dir is not None:
+            os.makedirs(deconv_cache_dir, exist_ok=True)
+            for mzml_name, file_dict in computed_results.items():
+                base = os.path.splitext(os.path.basename(mzml_name))[0]
+                out_path = os.path.join(deconv_cache_dir, f"{base}_deconv.pkl")
+                with open(out_path, "wb") as f:
+                    pickle.dump(file_dict, f, protocol=pickle.HIGHEST_PROTOCOL)
+                print(f"[DECONV] Saved {out_path}")
+
+        results.update(computed_results)
+
+    return results
+
+
+def safe_executor_map(worker_fn, args_list, est_mem_per_job_gb=4, max_mem_gb=None):
+    """
+    메모리 상황을 체크하며 워커를 동적으로 실행하는 map 함수.
+    - worker_fn: 워커 함수
+    - args_list: [(mzml_name, pkl_path, ...), ...]
+    - est_mem_per_job_gb: 워커 1개당 예상 메모리(GB)
+    - max_mem_gb: 전체 사용 허용 메모리(GB), None이면 시스템 메모리의 90%
+    """
+    if max_mem_gb is None:
+        max_mem_gb = psutil.virtual_memory().total / 1024**3 * 0.8
+
+    results = {}
+    futures = []
+    with concurrent.futures.ProcessPoolExecutor() as executor:
+        idx = 0
+        while idx < len(args_list) or futures:
+            # 현재 실행 중인 워커 수
+            running = [f for f in futures if not f.done()]
+            avail_gb = psutil.virtual_memory().available / 1024**3
+            # 워커 추가 조건: 메모리 여유 & 전체 제한
+            if (
+                idx < len(args_list)
+                and avail_gb > est_mem_per_job_gb * (len(running) + 1)
+                and len(running) * est_mem_per_job_gb < max_mem_gb
+            ):
+                futures.append(executor.submit(worker_fn, args_list[idx]))
+                idx += 1
+            else:
+                # 완료된 future 결과 수집
+                done_futures = [f for f in futures if f.done()]
+                for f in done_futures:
+                    res = f.result()
+                    # mzml_name, file_dict 등으로 반환된다고 가정
+                    results[res[0]] = res[1]
+                    futures.remove(f)
+                if not done_futures:
+                    time.sleep(2)
     return results
