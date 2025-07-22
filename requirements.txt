@@ -1,1 +1,18 @@
-matplotlib 
+# Core data processing
+matplotlib
+paramiko
+pandas
+numpy
+scipy
+scikit-learn
+tqdm
+psutil
+
+# Mass spectrometry data processing
+pymzml
+
+# Data visualization and analysis
+matplotlib-venn
+
+# Interval tree for RT range queries
+intervaltree 

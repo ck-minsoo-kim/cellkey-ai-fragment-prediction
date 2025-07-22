@@ -4,8 +4,13 @@ from pathlib import Path
 
 from extractor import pattern_finder
 
+from ..config import config
 
-def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, core=4, cache_fname="mzmls_dda.pkl"):
+
+def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, core=None, cache_fname="mzmls_dda.pkl"):
+    # Config에서 기본값 사용
+    if core is None:
+        core = config.n_cpu
     cache_path = Path(cache_fname)
 
     # 1) 캐시 파일이 있으면 바로 로드

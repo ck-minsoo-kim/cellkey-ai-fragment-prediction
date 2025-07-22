@@ -1,4 +1,3 @@
-import argparse
 import csv
 import os
 from parser.psm_diann import DIANNParser
@@ -6,6 +5,7 @@ from parser.psm_msfragger import MSFraggerParser
 from parser.psm_sagepro import SageProParser
 
 import pandas as pd
+from config import create_parser, load_config_from_args
 from pipeline.dda_pipeline import run_pipeline as run_dda
 from pipeline.dia_pipeline import run_pipeline as run_dia
 
@@ -94,31 +94,30 @@ def get_parser_cls(search_engine: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Fragment pattern extractor")
-    parser.add_argument("--mode", choices=["dda", "dia"], required=True, help="Analysis mode")
-    parser.add_argument("--psm", required=True, help="Path to PSM file")
-    parser.add_argument("--mzml", required=True, help="Path to mzML file")
-    parser.add_argument("--engine", choices=["diann", "msfragger", "sagepro"], required=True, help="Search engine type")
-    parser.add_argument("--rt_tol", type=float, default=0.25, help="RT tolerance")
-    parser.add_argument("--core", type=int, help="core to use for multiproc.", required=True)
-    parser.add_argument("--output_dir", default=".", help="Directory to save output CSV files")
-
+    parser = create_parser()
     args = parser.parse_args()
-    psm_parser_cls = get_parser_cls(args.engine)
 
-    outdir = args.output_dir
+    # Config 객체 생성 및 시스템 정보 출력
+    config = load_config_from_args(args)
+    config.print_system_info()
+
+    psm_parser_cls = get_parser_cls(config.engine)
+
+    outdir = config.output_dir
     if not os.path.exists(outdir):
         os.makedirs(outdir)
 
-    if args.mode == "dda":
-        result = run_dda(psm_parser_cls, args.psm, args.mzml, args.rt_tol, args.core)
+    if config.mode == "dda":
+        result = run_dda(psm_parser_cls, config.psm_path, config.mzml_dir, config.rt_tol, config.n_cpu)
         print("Processing complete. export to csv:")
-        export_fragment_patterns_common(result, output_dir=args.output_dir)
+        export_fragment_patterns_common(result, output_dir=config.output_dir)
     else:
-        result = run_dia(psm_parser_cls, args.psm, args.mzml, args.rt_tol, args.core)
+        result = run_dia(
+            psm_parser_cls, config.psm_path, config.mzml_dir, config.rt_tol, config.n_cpu, config.brute_force
+        )
         print("Processing complete. export to csv:")
-        export_fragment_patterns_common(result, output_dir=args.output_dir)
-        add_scaninfo_to_csv(result, output_dir=args.output_dir)
+        export_fragment_patterns_common(result, output_dir=config.output_dir)
+        add_scaninfo_to_csv(result, output_dir=config.output_dir)
 
     # print(result)  # or save to file if needed
 

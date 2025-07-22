@@ -9,6 +9,8 @@ from extractor import pattern_finder
 from intervaltree import IntervalTree
 from matplotlib.colors import LogNorm
 
+from ..config import config
+
 
 def plot_precursor_fragment_pattern(res: dict, mzml_name: str, precursor_id: str):
     """
@@ -65,10 +67,18 @@ def plot_precursor_fragment_pattern(res: dict, mzml_name: str, precursor_id: str
     plt.savefig("./final_plot.png")
 
 
-def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, rt_tol, core=4, brute_force=False):
+def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, rt_tol=None, core=None, brute_force=None):
     """
     mzML별로 개별 pkl 캐시를 저장/로드하여 처리하는 DIA 파이프라인.
     """
+    # Config에서 기본값 사용
+    if rt_tol is None:
+        rt_tol = config.rt_tol
+    if core is None:
+        core = config.n_cpu
+    if brute_force is None:
+        brute_force = config.brute_force
+
     # 1. 캐시 디렉터리 지정 (psm_path 기준)
     cache_dir = f"{mzml_dir}/mzml_cache"
     os.makedirs(cache_dir, exist_ok=True)
