@@ -2,14 +2,21 @@ import glob
 import os
 import pickle
 import re
+import sys
 import time
 from multiprocessing import Pool
+from pathlib import Path
 
 import psutil
 import pymzml
 import tqdm
 
-from ..config import config
+# Add the parent directory to Python path for imports
+parent_dir = Path(__file__).parent.parent
+if str(parent_dir) not in sys.path:
+    sys.path.insert(0, str(parent_dir))
+
+from config import config
 
 
 def _worker(args):
@@ -17,12 +24,20 @@ def _worker(args):
     각 mzML 파일을 파싱하여 fragment pattern을 추출하고, 개별 pkl로 저장.
     이미 pkl이 있으면 brute_force=False일 때는 건너뜀.
     """
+    import gc
+
     mzml_file, interest_rt, mode, rt_tol, cache_dir, brute_force = args
     base = os.path.splitext(os.path.basename(mzml_file))[0]
     cache_path = os.path.join(cache_dir, f"{base}.pkl")
     if os.path.exists(cache_path) and not brute_force:
         print(f"[SKIP] {cache_path} already exists.")
         return mzml_file, cache_path
+
+    # 파일이 존재하는지 확인
+    if not os.path.exists(mzml_file):
+        print(f"[ERROR] mzML file not found: {mzml_file}")
+        return mzml_file, None
+
     print(f"[RUN] Processing {mzml_file}")
     result = find_peaks(mzml_file, interest_rt, mode, rt_tol)
 
@@ -33,11 +48,18 @@ def _worker(args):
     else:
         print(f"[WARN] No PSMs found in {os.path.basename(mzml_file)}")
 
+    # pkl 파일로 저장
     with open(cache_path, "wb") as f:
         pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
     print(f"[DONE] Saved {cache_path}")
 
-    # ms1_scannum_info를 활용해서 mzml에서 precursor intensity의 XIC 패턴 추출
+    # 메모리 릴리즈: 결과 객체 삭제 및 가비지 컬렉션
+    del result
+    gc.collect()
+
+    # 현재 메모리 상태 출력
+    avail_gb = psutil.virtual_memory().available / 1024**3
+    print(f"[MEMORY] Released memory after {os.path.basename(mzml_file)}, available: {avail_gb:.1f}GB")
 
     return mzml_file, cache_path
 
@@ -72,12 +94,12 @@ def dynamic_pool_worker(tasks, est_mem_per_job_gb=None, max_mem_gb=None):
             avail_gb = psutil.virtual_memory().available / 1024**3
             running = [r for r in running if not r.ready()]
 
-            # 더 관대한 메모리 조건
+            # mzML 처리용 매우 보수적인 메모리 조건 (50% 이상 여유 확보)
             max_concurrent = int(max_mem_gb / est_mem_per_job_gb)
-            can_add_worker = (
-                len(running) < max_concurrent
-                and avail_gb > est_mem_per_job_gb * 0.2  # 20% 버퍼만 있으면 추가 (더 관대)
-            )
+            required_buffer = est_mem_per_job_gb * 1.5  # 50% 버퍼 필요
+            min_available = max_mem_gb * 0.5  # 최소 50% 여유 메모리
+
+            can_add_worker = len(running) < max_concurrent and avail_gb > required_buffer and avail_gb > min_available
 
             if can_add_worker:
                 r = pool.apply_async(_worker, (task,))
@@ -95,7 +117,7 @@ def dynamic_pool_worker(tasks, est_mem_per_job_gb=None, max_mem_gb=None):
                             f"[MZML] DEBUG - task: {i+1}/{len(tasks)}, running: {len(running)}, max_concurrent: {max_concurrent}, avail: {avail_gb:.1f}GB"
                         )
                         print(
-                            f"[MZML] DEBUG - can_add_worker: {can_add_worker}, condition: avail_gb > {est_mem_per_job_gb * 0.2:.1f}GB ({avail_gb > est_mem_per_job_gb * 0.2})"
+                            f"[MZML] DEBUG - can_add_worker: {can_add_worker}, required_buffer: {required_buffer:.1f}GB, min_available: {min_available:.1f}GB (50%+ required)"
                         )
                         dynamic_pool_worker.last_debug_time = time.time()
                 else:
@@ -106,11 +128,17 @@ def dynamic_pool_worker(tasks, est_mem_per_job_gb=None, max_mem_gb=None):
                 for r in done_workers:
                     try:
                         result = r.get()
-                        results.append(result)
+                        if result is not None and result[1] is not None:  # 성공한 경우만 추가
+                            results.append(result)
+                            print(f"[MZML] Completed job (running: {len(running)}, avail: {avail_gb:.1f}GB)")
+                        else:
+                            print(f"[MZML] Job failed: file processing failed")
                         running.remove(r)
-                        print(f"[MZML] Completed job (running: {len(running)}, avail: {avail_gb:.1f}GB)")
                     except Exception as e:
+                        import traceback
+
                         print(f"[MZML] Job failed: {str(e)}")
+                        print(f"[MZML] Traceback: {traceback.format_exc()}")
                         running.remove(r)
 
                 if not done_workers:
@@ -124,7 +152,10 @@ def dynamic_pool_worker(tasks, est_mem_per_job_gb=None, max_mem_gb=None):
             results.append(result)
             print(f"[MZML] Completed final job")
         except Exception as e:
+            import traceback
+
             print(f"[MZML] Final job failed: {str(e)}")
+            print(f"[MZML] Traceback: {traceback.format_exc()}")
 
     pool.close()
     pool.join()
@@ -176,87 +207,128 @@ def find_peaks(mzml_file, interest, mode, rt_tol):
     """
     res = dict()
     print(f"[PROCESS] {mzml_file}")
+
+    # 파일 존재 및 크기 확인
+    if not os.path.exists(mzml_file):
+        print(f"[ERROR] File does not exist: {mzml_file}")
+        return res
+
+    file_size = os.path.getsize(mzml_file)
+    if file_size == 0:
+        print(f"[ERROR] File is empty: {mzml_file}")
+        return res
+
+    print(f"[INFO] File size: {file_size / (1024*1024):.2f} MB")
+
     index_re = re.compile(b'.*idRef="[^"]*scan=(?P<ID>\\d+)"[^>]*>(?P<offset>\\d+)</offset>')
 
-    reader = pymzml.run.Reader(mzml_file, index_re=index_re)
-    instrument_name = reader.info.get("instrument_name", "")
+    try:
+        reader = pymzml.run.Reader(mzml_file, index_re=index_re)
+        instrument_name = reader.info.get("instrument_name", "")
 
-    for spectrum in tqdm.tqdm(reader, desc=os.path.basename(mzml_file)):
-        if spectrum.ms_level != 2:
-            continue
+        # Reader 생성 후 기본 정보 확인
+        if not hasattr(reader, "info") or not reader.info:
+            print(f"[ERROR] Invalid mzML file structure: {mzml_file}")
+            return res
 
-        scan_num = spectrum.ID  # index와 다름
-        if mode == "dia":
-            # DIA: RT 기반으로 후보 PSM 필터링
-            scan_rt = spectrum.scan_time_in_minutes()
-            candidate_intervals = interest[scan_rt]
-            if not candidate_intervals:
-                continue
+    except Exception as e:
+        import traceback
 
-            # isolation window 계산
-            target_mz = spectrum.get("isolation window target m/z")
-            lo_off = spectrum.get("isolation window lower offset")
-            up_off = spectrum.get("isolation window upper offset")
+        print(f"[ERROR] Could not read {mzml_file}: {str(e)}")
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
+        return res
+
+    try:
+        for spectrum in tqdm.tqdm(reader, desc=os.path.basename(mzml_file)):
             try:
-                window_lower = target_mz - lo_off
-                window_upper = target_mz + up_off
-            except TypeError:
-                print(f"[WARN] {mzml_file} spectrum {spectrum.index} missing isolation window info")
+                if spectrum.ms_level != 2:
+                    continue
+
+                scan_num = spectrum.ID  # index와 다름
+                if mode == "dia":
+                    # DIA: RT 기반으로 후보 PSM 필터링
+                    scan_rt = spectrum.scan_time_in_minutes()
+                    candidate_intervals = interest[scan_rt]
+                    if not candidate_intervals:
+                        continue
+
+                    # isolation window 계산
+                    target_mz = spectrum.get("isolation window target m/z")
+                    lo_off = spectrum.get("isolation window lower offset")
+                    up_off = spectrum.get("isolation window upper offset")
+                    try:
+                        window_lower = target_mz - lo_off
+                        window_upper = target_mz + up_off
+                    except TypeError:
+                        print(f"[WARN] {mzml_file} spectrum {spectrum.index} missing isolation window info")
+                        continue
+
+                    # RT tol + m/z window 모두 만족하는 후보만 필터링
+                    window_candidates = []
+                    for interval in candidate_intervals:
+                        psm = interval[2]
+                        psm_rt = float(psm["rt"])
+                        mz = float(psm["precursor_mz"])
+                        if psm_rt - rt_tol <= scan_rt <= psm_rt + rt_tol and window_lower <= mz <= window_upper:
+                            window_candidates.append(psm)
+
+                    if not window_candidates:
+                        continue
+                elif mode == "dda":
+                    # DDA: scan number만으로 필터링
+                    scan_rt = -1  # DDA에서는 RT 정보가 없으므로 -1로 설정
+                    if scan_num not in interest:
+                        continue
+                    window_candidates = [psm for psm in interest[scan_num]]
+                else:
+                    raise ValueError("mode must be 'dia' or 'dda'")
+
+                # intensity & ratio 계산
+                intensities = [float(psm["precursor_intensity"]) for psm in window_candidates]
+                total_int = sum(intensities)
+                if not total_int:
+                    continue
+                precursor_ratio = {
+                    psm["id"]: float(psm["precursor_intensity"]) / total_int for psm in window_candidates
+                }
+
+                window_psmids = list(precursor_ratio.keys())
+
+                # 결과 수집
+                scan_intensities = spectrum.i
+                scan_mz = spectrum.mz
+                scan_energy = spectrum.get("collision energy")
+
+                ms1_scan_num = int(spectrum.precursors[0] if spectrum.get("precursors") else -1)
+
+                for psm in window_candidates:
+                    pid = psm["id"]
+                    frag_pattern = [
+                        scan_num,
+                        scan_intensities,
+                        scan_mz,
+                        scan_energy,
+                        scan_rt,
+                        psm,
+                        float(psm["precursor_intensity"]),
+                        precursor_ratio[pid],
+                        len(window_candidates),
+                        window_psmids,
+                        instrument_name,
+                        ms1_scan_num,
+                    ]
+                    res.setdefault(pid, []).append(frag_pattern)
+            except Exception as e:
+                import traceback
+
+                print(f"[WARN] Error processing spectrum in {mzml_file}: {str(e)}")
+                print(f"[WARN] Traceback: {traceback.format_exc()}")
                 continue
+    except Exception as e:
+        import traceback
 
-            # RT tol + m/z window 모두 만족하는 후보만 필터링
-            window_candidates = []
-            for interval in candidate_intervals:
-                psm = interval[2]
-                psm_rt = float(psm["rt"])
-                mz = float(psm["precursor_mz"])
-                if psm_rt - rt_tol <= scan_rt <= psm_rt + rt_tol and window_lower <= mz <= window_upper:
-                    window_candidates.append(psm)
-
-            if not window_candidates:
-                continue
-        elif mode == "dda":
-            # DDA: scan number만으로 필터링
-            scan_rt = -1  # DDA에서는 RT 정보가 없으므로 -1로 설정
-            if scan_num not in interest:
-                continue
-            window_candidates = [psm for psm in interest[scan_num]]
-        else:
-            raise ValueError("mode must be 'dia' or 'dda'")
-
-        # intensity & ratio 계산
-        intensities = [float(psm["precursor_intensity"]) for psm in window_candidates]
-        total_int = sum(intensities)
-        if not total_int:
-            continue
-        precursor_ratio = {psm["id"]: float(psm["precursor_intensity"]) / total_int for psm in window_candidates}
-
-        window_psmids = list(precursor_ratio.keys())
-
-        # 결과 수집
-        scan_intensities = spectrum.i
-        scan_mz = spectrum.mz
-        scan_energy = spectrum.get("collision energy")
-
-        ms1_scan_num = int(spectrum.precursors[0] if spectrum.get("precursors") else -1)
-
-        for psm in window_candidates:
-            pid = psm["id"]
-            frag_pattern = [
-                scan_num,
-                scan_intensities,
-                scan_mz,
-                scan_energy,
-                scan_rt,
-                psm,
-                float(psm["precursor_intensity"]),
-                precursor_ratio[pid],
-                len(window_candidates),
-                window_psmids,
-                instrument_name,
-                ms1_scan_num,
-            ]
-            res.setdefault(pid, []).append(frag_pattern)
+        print(f"[ERROR] Error reading spectra from {mzml_file}: {str(e)}")
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
 
     # 처리된 PSM 개수 출력
     processed_psm_count = len(res)

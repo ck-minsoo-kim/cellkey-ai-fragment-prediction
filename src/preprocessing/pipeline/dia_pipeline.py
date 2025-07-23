@@ -1,5 +1,6 @@
 import os
 import pickle
+import sys
 from parser import mzml_parser
 from pathlib import Path
 
@@ -9,7 +10,12 @@ from extractor import pattern_finder
 from intervaltree import IntervalTree
 from matplotlib.colors import LogNorm
 
-from ..config import config
+# Add the parent directory to Python path for imports
+parent_dir = Path(__file__).parent.parent
+if str(parent_dir) not in sys.path:
+    sys.path.insert(0, str(parent_dir))
+
+from config import config
 
 
 def plot_precursor_fragment_pattern(res: dict, mzml_name: str, precursor_id: str):

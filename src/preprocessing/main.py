@@ -1,5 +1,12 @@
 import csv
 import os
+import sys
+from pathlib import Path
+
+# Add the current directory to Python path for imports
+current_dir = Path(__file__).parent
+sys.path.insert(0, str(current_dir))
+
 from parser.psm_diann import DIANNParser
 from parser.psm_msfragger import MSFraggerParser
 from parser.psm_sagepro import SageProParser
@@ -94,32 +101,39 @@ def get_parser_cls(search_engine: str):
 
 
 def main():
-    parser = create_parser()
-    args = parser.parse_args()
+    try:
+        parser = create_parser()
+        args = parser.parse_args()
 
-    # Config 객체 생성 및 시스템 정보 출력
-    config = load_config_from_args(args)
-    config.print_system_info()
+        # Config 객체 생성 및 시스템 정보 출력
+        config = load_config_from_args(args)
+        config.print_system_info()
 
-    psm_parser_cls = get_parser_cls(config.engine)
+        psm_parser_cls = get_parser_cls(config.engine)
 
-    outdir = config.output_dir
-    if not os.path.exists(outdir):
-        os.makedirs(outdir)
+        outdir = config.output_dir
+        if not os.path.exists(outdir):
+            os.makedirs(outdir)
 
-    if config.mode == "dda":
-        result = run_dda(psm_parser_cls, config.psm_path, config.mzml_dir, config.rt_tol, config.n_cpu)
-        print("Processing complete. export to csv:")
-        export_fragment_patterns_common(result, output_dir=config.output_dir)
-    else:
-        result = run_dia(
-            psm_parser_cls, config.psm_path, config.mzml_dir, config.rt_tol, config.n_cpu, config.brute_force
-        )
-        print("Processing complete. export to csv:")
-        export_fragment_patterns_common(result, output_dir=config.output_dir)
-        add_scaninfo_to_csv(result, output_dir=config.output_dir)
+        if config.mode == "dda":
+            result = run_dda(psm_parser_cls, config.psm_path, config.mzml_dir, config.rt_tol, config.n_cpu)
+            print("Processing complete. export to csv:")
+            export_fragment_patterns_common(result, output_dir=config.output_dir)
+        else:
+            result = run_dia(
+                psm_parser_cls, config.psm_path, config.mzml_dir, config.rt_tol, config.n_cpu, config.brute_force
+            )
+            print("Processing complete. export to csv:")
+            export_fragment_patterns_common(result, output_dir=config.output_dir)
+            add_scaninfo_to_csv(result, output_dir=config.output_dir)
 
-    # print(result)  # or save to file if needed
+        # print(result)  # or save to file if needed
+    except Exception as e:
+        import traceback
+
+        print(f"[ERROR] Main processing failed: {str(e)}")
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
+        raise
 
 
 if __name__ == "__main__":

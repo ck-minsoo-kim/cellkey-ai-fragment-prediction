@@ -55,23 +55,23 @@ class Config:
         return psutil.virtual_memory().available / 1024**3
 
     def get_optimal_memory_per_job(self) -> float:
-        """시스템에 따른 최적 메모리 per job 계산"""
+        """시스템에 따른 최적 메모리 per job 계산 - mzML 처리용 보수적 설정"""
         if self.est_mem_per_job_gb is not None:
             return self.est_mem_per_job_gb
 
         total_mem_gb = self.total_memory_gb
         if total_mem_gb >= 64:
-            return 1.0  # 64GB 이상: 1GB per job
+            return 0.8  # 64GB 이상: 0.8GB per job (기존 1.0에서 감소)
         elif total_mem_gb >= 32:
-            return 0.8  # 32GB 이상: 0.8GB per job
+            return 0.6  # 32GB 이상: 0.6GB per job (기존 0.8에서 감소)
         else:
-            return 0.5  # 32GB 미만: 0.5GB per job
+            return 0.4  # 32GB 미만: 0.4GB per job (기존 0.5에서 감소)
 
     def get_max_memory_limit(self) -> float:
         """최대 메모리 사용 제한"""
         if self.max_mem_gb is not None:
             return self.max_mem_gb
-        return self.total_memory_gb * 0.8  # 전체 메모리의 80% 사용
+        return self.total_memory_gb * 0.7  # 전체 메모리의 70% 사용 (더 보수적)
 
     def get_max_workers(self, task_count: int) -> int:
         """최대 워커 수 계산"""

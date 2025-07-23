@@ -1,6 +1,7 @@
 import concurrent.futures
 import os
 import pickle
+import sys
 import time
 from pathlib import Path
 
@@ -9,7 +10,13 @@ import numpy as np
 import psutil
 import tqdm
 
-from ..config import config
+# Add the parent directory to Python path for imports
+parent_dir = Path(__file__).parent.parent
+if str(parent_dir) not in sys.path:
+    sys.path.insert(0, str(parent_dir))
+
+from config import config
+
 from .ion_calculator import calculate_ions, find_ion_matches
 
 
@@ -340,6 +347,8 @@ def get_ms1_pattern(precursor_scans_info, tol_ppm):
 
 
 def fragment_deconvolution_worker(args):
+    import gc
+
     mzml_name, pkl_path, tol_ppm, frag_ratio_thresh, min_fragments, min_coverage, ms1_flag = args
     with open(pkl_path, "rb") as f:
         precursor_scans_info = pickle.load(f)
@@ -407,6 +416,15 @@ def fragment_deconvolution_worker(args):
                 }
             )
         file_dict[precursor_id] = (total_scan_info, precursor_ms1_pattern)
+
+    # 메모리 릴리즈
+    del precursor_scans_info, theo_prec_ions, precursor_ms1_pattern
+    gc.collect()
+
+    # 현재 메모리 상태 출력
+    avail_gb = psutil.virtual_memory().available / 1024**3
+    print(f"[DECONV] Memory released after {os.path.basename(mzml_name)}, available: {avail_gb:.1f}GB")
+
     return mzml_name, file_dict
 
 
@@ -422,18 +440,18 @@ def fragment_deconvolution(
     deconv_cache_dir: str = None,
     ms1_flag: bool = False,
 ):
-    # 메모리 사용량을 동적으로 계산
+    # 메모리 사용량을 동적으로 계산 (deconvolution용 매우 보수적 설정)
     if est_mem_per_job_gb is None:
         total_mem_gb = psutil.virtual_memory().total / 1024**3
-        # 시스템 메모리에 따라 동적으로 조정 (더 보수적으로)
+        # 시스템 메모리에 따라 동적으로 조정 (deconvolution은 메모리를 많이 사용)
         if total_mem_gb >= 64:
-            est_mem_per_job_gb = 1.0  # 64GB 이상: 1GB per job (더 작게)
+            est_mem_per_job_gb = 0.6  # 64GB 이상: 0.6GB per job (기존 1.0에서 대폭 감소)
         elif total_mem_gb >= 32:
-            est_mem_per_job_gb = 0.8  # 32GB 이상: 0.8GB per job
+            est_mem_per_job_gb = 0.4  # 32GB 이상: 0.4GB per job (기존 0.8에서 대폭 감소)
         else:
-            est_mem_per_job_gb = 0.5  # 32GB 미만: 0.5GB per job
+            est_mem_per_job_gb = 0.3  # 32GB 미만: 0.3GB per job (기존 0.5에서 감소)
 
-        print(f"[DECONV] System memory: {total_mem_gb:.1f}GB, using {est_mem_per_job_gb}GB per job")
+        print(f"[DECONV] System memory: {total_mem_gb:.1f}GB, using {est_mem_per_job_gb}GB per job (conservative)")
     args_list = []
     cached_results = {}
 
@@ -477,16 +495,17 @@ def fragment_deconvolution(
     return results
 
 
-def safe_executor_map(worker_fn, args_list, est_mem_per_job_gb=4.0, max_mem_gb=None):
+def safe_executor_map(worker_fn, args_list, est_mem_per_job_gb=4.0, max_mem_gb=None, max_retries=3):
     """
     메모리 상황을 체크하며 워커를 동적으로 실행하는 map 함수.
     - worker_fn: 워커 함수
     - args_list: [(mzml_name, pkl_path, ...), ...]
     - est_mem_per_job_gb: 워커 1개당 예상 메모리(GB)
     - max_mem_gb: 전체 사용 허용 메모리(GB), None이면 시스템 메모리의 80%
+    - max_retries: ProcessPool 재시작 최대 횟수
     """
     if max_mem_gb is None:
-        max_mem_gb = psutil.virtual_memory().total / 1024**3 * 0.8
+        max_mem_gb = psutil.virtual_memory().total / 1024**3 * 0.7  # 70%로 더 보수적
 
     print(f"[EXECUTOR] Starting parallel processing with {len(args_list)} tasks")
     print(f"[EXECUTOR] Estimated memory per job: {est_mem_per_job_gb}GB")
@@ -494,62 +513,118 @@ def safe_executor_map(worker_fn, args_list, est_mem_per_job_gb=4.0, max_mem_gb=N
     print(f"[EXECUTOR] Max concurrent jobs: {int(max_mem_gb / est_mem_per_job_gb)}")
 
     results = {}
-    futures = []
-    # 최대 워커 수를 명시적으로 설정
-    max_workers = min(int(max_mem_gb / est_mem_per_job_gb), len(args_list))
+    # 최대 워커 수를 더 보수적으로 설정
+    max_workers = min(int(max_mem_gb / est_mem_per_job_gb), len(args_list), 4)  # 최대 4개로 제한
     print(f"[EXECUTOR] Using ProcessPoolExecutor with max_workers={max_workers}")
 
-    with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
-        idx = 0
-        while idx < len(args_list) or futures:
-            # 현재 실행 중인 워커 수
-            running = [f for f in futures if not f.done()]
-            avail_gb = psutil.virtual_memory().available / 1024**3
-            used_gb = psutil.virtual_memory().used / 1024**3
+    for retry in range(max_retries):
+        try:
+            print(f"[EXECUTOR] Attempt {retry + 1}/{max_retries}")
 
-            # 워커 추가 조건: 메모리 여유 & 전체 제한 (더 관대한 조건)
-            max_concurrent = int(max_mem_gb / est_mem_per_job_gb)
-            can_add_worker = (
-                idx < len(args_list)
-                and len(running) < max_concurrent
-                and avail_gb > est_mem_per_job_gb * 0.2  # 20% 버퍼만 있으면 추가 (더 관대)
-            )
+            with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
+                futures = []
+                idx = 0
 
-            if can_add_worker:
-                futures.append(executor.submit(worker_fn, args_list[idx]))
+                while idx < len(args_list) or futures:
+                    # 현재 실행 중인 워커 수
+                    running = [f for f in futures if not f.done()]
+                    avail_gb = psutil.virtual_memory().available / 1024**3
+                    used_gb = psutil.virtual_memory().used / 1024**3
+
+                    # deconvolution 처리용 극도로 보수적 메모리 조건 (60% 이상 여유 확보)
+                    max_concurrent = int(max_mem_gb / est_mem_per_job_gb)
+                    required_buffer = est_mem_per_job_gb * 2.0  # 100% 버퍼 필요 (2배 안전 마진)
+                    min_available = max_mem_gb * 0.6  # 최소 60% 여유 메모리
+
+                    # 스왑 사용량도 확인
+                    swap_percent = psutil.swap_memory().percent
+
+                    can_add_worker = (
+                        idx < len(args_list)
+                        and len(running) < max_concurrent
+                        and avail_gb > required_buffer
+                        and avail_gb > min_available
+                        and swap_percent < 10  # 스왑 사용률 10% 미만
+                    )
+
+                    if can_add_worker:
+                        futures.append(executor.submit(worker_fn, args_list[idx]))
+                        print(
+                            f"[EXECUTOR] Started job {idx+1}/{len(args_list)} (running: {len(running)+1}, avail: {avail_gb:.1f}GB, swap: {swap_percent:.1f}%)"
+                        )
+                        idx += 1
+                    else:
+                        # 디버깅 정보 출력 (10초마다)
+                        if hasattr(safe_executor_map, "last_debug_time"):
+                            if time.time() - safe_executor_map.last_debug_time > 10:
+                                print(
+                                    f"[EXECUTOR] DEBUG - idx: {idx}/{len(args_list)}, running: {len(running)}, max_concurrent: {max_concurrent}, avail: {avail_gb:.1f}GB, used: {used_gb:.1f}GB, swap: {swap_percent:.1f}%"
+                                )
+                                print(
+                                    f"[EXECUTOR] DEBUG - can_add_worker: {can_add_worker}, required_buffer: {required_buffer:.1f}GB, min_available: {min_available:.1f}GB (60%+ required for deconv)"
+                                )
+                                safe_executor_map.last_debug_time = time.time()
+                        else:
+                            safe_executor_map.last_debug_time = time.time()
+
+                        # 완료된 future 결과 수집
+                        done_futures = [f for f in futures if f.done()]
+                        for f in done_futures:
+                            try:
+                                res = f.result()
+                                # mzml_name, file_dict 등으로 반환된다고 가정
+                                results[res[0]] = res[1]
+                                futures.remove(f)
+                                print(f"[EXECUTOR] Completed job (running: {len(running)-1}, avail: {avail_gb:.1f}GB)")
+                            except Exception as e:
+                                import traceback
+
+                                print(f"[EXECUTOR] Job failed: {str(e)}")
+                                print(f"[EXECUTOR] Traceback: {traceback.format_exc()}")
+                                futures.remove(f)
+
+                        if not done_futures:
+                            time.sleep(1)  # 대기 시간 단축
+
+            print(f"[EXECUTOR] All {len(args_list)} jobs completed successfully")
+            return results
+
+        except concurrent.futures.process.BrokenProcessPool as e:
+            print(f"[EXECUTOR] ProcessPool broken on attempt {retry + 1}: {str(e)}")
+            print(f"[EXECUTOR] Completed {len(results)} out of {len(args_list)} tasks")
+
+            if retry < max_retries - 1:
+                print(f"[EXECUTOR] Retrying with smaller worker pool...")
+                max_workers = max(1, max_workers // 2)  # 워커 수를 절반으로 줄임
+                est_mem_per_job_gb *= 1.5  # 메모리 추정량 증가
                 print(
-                    f"[EXECUTOR] Started job {idx+1}/{len(args_list)} (running: {len(running)+1}, avail: {avail_gb:.1f}GB)"
+                    f"[EXECUTOR] Reduced max_workers to {max_workers}, increased memory estimate to {est_mem_per_job_gb:.1f}GB"
                 )
-                idx += 1
+
+                # 미완료 작업만 다시 처리
+                remaining_args = [arg for i, arg in enumerate(args_list) if arg[0] not in results]
+                args_list = remaining_args
+                print(f"[EXECUTOR] Remaining tasks: {len(args_list)}")
+
+                import gc
+
+                gc.collect()  # 강제 가비지 컬렉션
+                time.sleep(5)  # 시스템 안정화 대기
             else:
-                # 디버깅 정보 출력 (10초마다)
-                if hasattr(safe_executor_map, "last_debug_time"):
-                    if time.time() - safe_executor_map.last_debug_time > 10:
-                        print(
-                            f"[EXECUTOR] DEBUG - idx: {idx}/{len(args_list)}, running: {len(running)}, max_concurrent: {max_concurrent}, avail: {avail_gb:.1f}GB, used: {used_gb:.1f}GB"
-                        )
-                        print(
-                            f"[EXECUTOR] DEBUG - can_add_worker: {can_add_worker}, condition: avail_gb > {est_mem_per_job_gb * 0.2:.1f}GB ({avail_gb > est_mem_per_job_gb * 0.2})"
-                        )
-                        safe_executor_map.last_debug_time = time.time()
-                else:
-                    safe_executor_map.last_debug_time = time.time()
+                print(f"[EXECUTOR] Max retries reached. Returning partial results.")
+                break
 
-                # 완료된 future 결과 수집
-                done_futures = [f for f in futures if f.done()]
-                for f in done_futures:
-                    try:
-                        res = f.result()
-                        # mzml_name, file_dict 등으로 반환된다고 가정
-                        results[res[0]] = res[1]
-                        futures.remove(f)
-                        print(f"[EXECUTOR] Completed job (running: {len(running)-1}, avail: {avail_gb:.1f}GB)")
-                    except Exception as e:
-                        print(f"[EXECUTOR] Job failed: {str(e)}")
-                        futures.remove(f)
+        except Exception as e:
+            import traceback
 
-                if not done_futures:
-                    time.sleep(1)  # 대기 시간 단축
+            print(f"[EXECUTOR] Unexpected error on attempt {retry + 1}: {str(e)}")
+            print(f"[EXECUTOR] Traceback: {traceback.format_exc()}")
+            if retry < max_retries - 1:
+                print(f"[EXECUTOR] Retrying...")
+                time.sleep(5)
+            else:
+                print(f"[EXECUTOR] Max retries reached due to unexpected error.")
+                break
 
-    print(f"[EXECUTOR] All {len(args_list)} jobs completed")
+    print(f"[EXECUTOR] Completed with {len(results)} out of {len(args_list)} tasks")
     return results

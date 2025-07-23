@@ -3,12 +3,19 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from glob import glob
 from pathlib import Path
 
 import paramiko
+
+# Add the current directory to Python path for imports
+current_dir = Path(__file__).parent
+if str(current_dir) not in sys.path:
+    sys.path.insert(0, str(current_dir))
+
 from config import create_parser, load_config_from_args
 
 
@@ -120,6 +127,17 @@ def download_file_simple(sftp, remote_file, local_file):
 
         # 단순 다운로드
         sftp.get(remote_file, local_file)
+
+        # 다운로드 후 파일 무결성 검사
+        if os.path.exists(local_file):
+            local_size = os.path.getsize(local_file)
+            if local_size != remote_size:
+                print(
+                    f"    ⚠️  Warning: {os.path.basename(remote_file)} size mismatch (remote: {remote_size}, local: {local_size})"
+                )
+                # 파일 삭제하고 재시도
+                os.remove(local_file)
+                return False
 
         print(f"    ✓ Completed: {os.path.basename(remote_file)}")
         return True
@@ -389,7 +407,10 @@ def download_from_nas(nas_host, nas_username, nas_password, nas_path, local_temp
             return download_from_nas_standard(nas_host, nas_username, nas_password, nas_path, local_temp_dir, project)
 
     except Exception as e:
+        import traceback
+
         print(f"[ERROR] Failed to download {project} from NAS: {str(e)}")
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
         return None
 
 
@@ -557,7 +578,10 @@ def download_from_nas_standard(nas_host, nas_username, nas_password, nas_path, l
             return None
 
     except Exception as e:
+        import traceback
+
         print(f"[ERROR] Failed to download {project} from NAS: {str(e)}")
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
         return None
 
 
@@ -914,27 +938,17 @@ if __name__ == "__main__":
 
     if len(sys.argv) < 7:
         print(
-            "Usage: python run_bulk.py --psm_root <PSM_ROOT> --nas_host <NAS_HOST> --nas_username <NAS_USERNAME> --nas_password <NAS_PASSWORD> --nas_path <NAS_PATH> --output_root <OUTPUT_ROOT> [--temp_dir <TEMP_DIR>]"
+            "Usage: python run_bulk.py <PSM_ROOT> <NAS_HOST> <NAS_USERNAME> <NAS_PASSWORD> <NAS_PATH> <OUTPUT_ROOT> [TEMP_DIR]"
         )
-        print(
-            "Example: python run_bulk.py --psm_root /path/to/psm --nas_host 192.168.1.100 --nas_username user --nas_password password --nas_path /nas/projects --output_root /path/to/output"
-        )
+        print("Example: python run_bulk.py /path/to/psm 192.168.1.100 user password /nas/projects /path/to/output")
         exit(1)
 
-    # Config 파서 사용
-    parser = create_parser()
-    args = parser.parse_args()
+    psm_root = sys.argv[1]
+    nas_host = sys.argv[2]
+    nas_username = sys.argv[3]
+    nas_password = sys.argv[4]
+    nas_path = sys.argv[5]
+    output_root = sys.argv[6]
+    temp_dir = sys.argv[7] if len(sys.argv) > 7 else None
 
-    # Config 객체 생성 및 시스템 정보 출력
-    config = load_config_from_args(args)
-    config.print_system_info()
-
-    bulk_run(
-        config.psm_root,
-        config.nas_host,
-        config.nas_username,
-        config.nas_password,
-        config.nas_path,
-        config.output_root,
-        temp_dir=config.temp_dir,
-    )
+    bulk_run(psm_root, nas_host, nas_username, nas_password, nas_path, output_root, temp_dir=temp_dir)

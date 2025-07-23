@@ -1,10 +1,16 @@
 import pickle
+import sys
 from parser import mzml_parser
 from pathlib import Path
 
 from extractor import pattern_finder
 
-from ..config import config
+# Add the parent directory to Python path for imports
+parent_dir = Path(__file__).parent.parent
+if str(parent_dir) not in sys.path:
+    sys.path.insert(0, str(parent_dir))
+
+from config import config
 
 
 def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, core=None, cache_fname="mzmls_dda.pkl"):
