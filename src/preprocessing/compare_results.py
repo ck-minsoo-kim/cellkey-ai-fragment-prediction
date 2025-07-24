@@ -77,7 +77,7 @@ def compare_patterns(dia_patterns, dda_patterns, output_tsv, metric="cosine"):
         writer.writerow(["precursor_id", "num_union_ions", f"{metric}_similarity", "union_ion_indices"])
         for precursor_id, num_union_ions, sim, union_ion_indices in results:
             writer.writerow([precursor_id, num_union_ions, f"{sim:.4f}", union_ion_indices])
-    print(f"Saved: {output_tsv}")
+    print(f"[COMPARE] Saved: {output_tsv}")
     return results
 
 
@@ -89,7 +89,7 @@ def plot_venn(dia_patterns, dda_patterns, out_path="precursor_venn.png"):
     plt.title("Precursor Overlap (DIA vs DDA)")
     plt.savefig(out_path)
     plt.close()
-    print(f"Venn diagram saved to {out_path}")
+    print(f"[COMPARE] Venn diagram saved to {out_path}")
 
 
 def plot_similarity_hist(similarities, out_path="similarity_hist.png"):
@@ -100,7 +100,7 @@ def plot_similarity_hist(similarities, out_path="similarity_hist.png"):
     plt.title("Similarity Distribution (overlapping precursors)")
     plt.savefig(out_path)
     plt.close()
-    print(f"Similarity histogram saved to {out_path}")
+    print(f"[COMPARE] Similarity histogram saved to {out_path}")
 
 
 def main():
@@ -119,9 +119,9 @@ def main():
     parser.add_argument("--hist_png", default="similarity_hist.png", help="Output path for similarity histogram")
     args = parser.parse_args()
 
-    print("Loading DIA patterns from", args.dia_csv)
+    print(f"[COMPARE] Loading DIA patterns from {args.dia_csv}")
     dia_patterns = load_fragment_patterns(args.dia_csv)
-    print("Loading DDA patterns from", args.dda_csv)
+    print(f"[COMPARE] Loading DDA patterns from {args.dda_csv}")
     dda_patterns = load_fragment_patterns(args.dda_csv)
 
     # Venn diagram

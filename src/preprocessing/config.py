@@ -54,27 +54,86 @@ class Config:
         """사용 가능한 메모리 (GB)"""
         return psutil.virtual_memory().available / 1024**3
 
+    def calculate_memory_for_files(self, file_paths_or_sizes, multiplier=1.5, min_memory_gb=2.0):
+        """
+        파일 크기 기반 메모리 요구사항 계산
+
+        Args:
+            file_paths_or_sizes: 파일 경로 리스트 또는 크기(GB) 리스트
+            multiplier: 파일 크기 대비 메모리 배수 (기본 1.5배)
+            min_memory_gb: 최소 메모리 보장 (GB)
+
+        Returns:
+            tuple: (개별 메모리 요구량 리스트, 총 메모리 요구량)
+        """
+        memory_requirements = []
+        total_memory = 0
+
+        for item in file_paths_or_sizes:
+            if isinstance(item, str):
+                # 파일 경로인 경우
+                if os.path.exists(item):
+                    file_size_gb = os.path.getsize(item) / 1024**3
+                else:
+                    file_size_gb = 0
+            else:
+                # 이미 크기(GB)인 경우
+                file_size_gb = float(item)
+
+            required_memory = max(file_size_gb * multiplier, min_memory_gb)
+            memory_requirements.append(required_memory)
+            total_memory += required_memory
+
+        return memory_requirements, total_memory
+
     def get_optimal_memory_per_job(self) -> float:
-        """시스템에 따른 최적 메모리 per job 계산 - mzML 처리용 보수적 설정"""
+        """
+        시스템에 따른 최적 메모리 per job 계산 - 파일 크기 기반으로 변경됨
+        이제 이 함수는 주로 fallback용으로 사용
+        """
         if self.est_mem_per_job_gb is not None:
             return self.est_mem_per_job_gb
 
         total_mem_gb = self.total_memory_gb
         if total_mem_gb >= 64:
-            return 0.8  # 64GB 이상: 0.8GB per job (기존 1.0에서 감소)
+            return 4.0  # 64GB 이상: 4GB per job (파일 크기 기반 사용 권장)
         elif total_mem_gb >= 32:
-            return 0.6  # 32GB 이상: 0.6GB per job (기존 0.8에서 감소)
+            return 3.0  # 32GB 이상: 3GB per job
         else:
-            return 0.4  # 32GB 미만: 0.4GB per job (기존 0.5에서 감소)
+            return 2.0  # 32GB 미만: 2GB per job
 
     def get_max_memory_limit(self) -> float:
         """최대 메모리 사용 제한"""
         if self.max_mem_gb is not None:
             return self.max_mem_gb
-        return self.total_memory_gb * 0.7  # 전체 메모리의 70% 사용 (더 보수적)
+        return self.total_memory_gb * 0.8  # 전체 메모리의 80% 사용
+
+    def get_max_workers_for_files(self, file_paths_or_sizes, multiplier=1.5, min_memory_gb=2.0):
+        """
+        파일 크기 기반 최대 워커 수 계산
+
+        Args:
+            file_paths_or_sizes: 파일 경로 리스트 또는 크기(GB) 리스트
+            multiplier: 파일 크기 대비 메모리 배수
+            min_memory_gb: 최소 메모리 보장
+
+        Returns:
+            tuple: (최대 동시 실행 수, 개별 메모리 요구량, 총 메모리 요구량)
+        """
+        memory_reqs, total_memory = self.calculate_memory_for_files(file_paths_or_sizes, multiplier, min_memory_gb)
+        max_mem_limit = self.get_max_memory_limit()
+
+        if total_memory <= max_mem_limit:
+            max_concurrent = len(file_paths_or_sizes)
+        else:
+            # 메모리 제한으로 동시 실행 수 조정
+            avg_memory = total_memory / len(file_paths_or_sizes)
+            max_concurrent = max(1, int(max_mem_limit * 0.8 / avg_memory))
+
+        return max_concurrent, memory_reqs, total_memory
 
     def get_max_workers(self, task_count: int) -> int:
-        """최대 워커 수 계산"""
+        """최대 워커 수 계산 - fallback용"""
         est_mem = self.get_optimal_memory_per_job()
         max_mem = self.get_max_memory_limit()
         max_workers_by_memory = int(max_mem / est_mem)
@@ -83,11 +142,11 @@ class Config:
     def print_system_info(self):
         """시스템 정보 출력"""
         print(f"[CONFIG] System Info:")
-        print(f"  CPU cores: {self._cpu_count} (using {self.n_cpu})")
-        print(f"  Total memory: {self.total_memory_gb:.1f}GB")
-        print(f"  Available memory: {self.available_memory_gb:.1f}GB")
-        print(f"  Memory per job: {self.get_optimal_memory_per_job():.1f}GB")
-        print(f"  Max memory limit: {self.get_max_memory_limit():.1f}GB")
+        print(f"[CONFIG]   CPU cores: {self._cpu_count} (using {self.n_cpu})")
+        print(f"[CONFIG]   Total memory: {self.total_memory_gb:.1f}GB")
+        print(f"[CONFIG]   Available memory: {self.available_memory_gb:.1f}GB")
+        print(f"[CONFIG]   Memory per job: {self.get_optimal_memory_per_job():.1f}GB")
+        print(f"[CONFIG]   Max memory limit: {self.get_max_memory_limit():.1f}GB")
 
 
 def create_parser() -> argparse.ArgumentParser:

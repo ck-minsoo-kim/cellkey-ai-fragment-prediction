@@ -30,12 +30,12 @@ def plot_precursor_fragment_pattern(res: dict, mzml_name: str, precursor_id: str
         precursor_id (str): Target precursor ID
     """
     if mzml_name not in res or precursor_id not in res[mzml_name]:
-        print("Invalid mzML or precursor ID")
+        print("[DIA_PIPELINE] Invalid mzML or precursor ID")
         return
 
     frag_info = res[mzml_name][precursor_id]
     if not frag_info:
-        print("No fragment data available for this precursor.")
+        print("[DIA_PIPELINE] No fragment data available for this precursor.")
         return
 
     mzs = []
@@ -90,16 +90,78 @@ def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, rt_tol=No
     os.makedirs(cache_dir, exist_ok=True)
 
     # 2. PSM 파싱 및 RT interval 생성
-    print("Parsing PSM data and building interest RTs...")
+    print("[DIA_PIPELINE] Parsing PSM data and building interest RTs...")
     psm_data = psm_parser_cls(psm_path).parse()
     interest_rts = {mzml_name: interest_rt_constructor(psm_data[mzml_name], rt_tol) for mzml_name in psm_data}
 
     # 3. mzML별로 개별 pkl 캐시 생성/로드
-    print("Running mzML handler and building per-mzML pkl files...")
-    mzml_pkl_map = mzml_parser.mzml_handler(
-        mzml_dir, psm_data, interest_rts, n_jobs=core, rt_tol=rt_tol, cache_dir=cache_dir, brute_force=brute_force
-    )
+    print("[DIA_PIPELINE] Running mzML handler and building per-mzML pkl files...")
+
+    # 먼저 기존 pkl 파일들을 확인
+    print("[DIA_PIPELINE] Checking for existing pkl files...")
+    existing_pkl_map = {}
+    missing_mzml_files = []
+
+    for mzml_name in psm_data.keys():
+        # pkl 파일 경로 생성 (mzML 파일명 기반)
+        base_name = os.path.splitext(mzml_name)[0]  # 확장자 제거
+        pkl_path = os.path.join(cache_dir, f"{base_name}.pkl")
+
+        if os.path.exists(pkl_path):
+            # pkl 파일이 존재하면 가상의 mzML 경로와 매핑
+            mzml_path = os.path.join(mzml_dir, mzml_name)
+            existing_pkl_map[mzml_path] = pkl_path
+            print(f"[DIA_PIPELINE] Found existing pkl: {base_name}.pkl")
+        else:
+            missing_mzml_files.append(mzml_name)
+            print(f"[DIA_PIPELINE] Missing pkl for: {mzml_name}")
+
+    print(f"[DIA_PIPELINE] Found {len(existing_pkl_map)} existing pkl files")
+    print(f"[DIA_PIPELINE] Need to process {len(missing_mzml_files)} mzML files")
+
+    # 새로 처리해야 할 mzML 파일들만 처리
+    if missing_mzml_files:
+        print("[DIA_PIPELINE] Processing missing mzML files...")
+        # PSM 데이터와 interest_rts를 필요한 파일들만 필터링
+        filtered_psm_data = {name: psm_data[name] for name in missing_mzml_files if name in psm_data}
+        filtered_interest_rts = {name: interest_rts[name] for name in missing_mzml_files if name in interest_rts}
+
+        new_mzml_pkl_map = mzml_parser.mzml_handler(
+            mzml_dir,
+            filtered_psm_data,
+            filtered_interest_rts,
+            n_jobs=core,
+            rt_tol=rt_tol,
+            cache_dir=cache_dir,
+            brute_force=brute_force,
+        )
+
+        # 기존 pkl과 새로 생성된 pkl 합치기
+        mzml_pkl_map = {**existing_pkl_map, **new_mzml_pkl_map}
+    else:
+        print("[DIA_PIPELINE] All pkl files already exist, skipping mzML processing")
+        mzml_pkl_map = existing_pkl_map
+
     # mzml_pkl_map: {mzml_file: pkl_path}
+
+    # 디버깅: mzml_pkl_map 확인
+    print(f"[DIA_PIPELINE] Total mzml_pkl_map has {len(mzml_pkl_map)} entries")
+    if mzml_pkl_map:
+        print(f"[DIA_PIPELINE] Sample entries:")
+        for i, (mzml_file, pkl_path) in enumerate(mzml_pkl_map.items()):
+            pkl_exists = "✓" if os.path.exists(pkl_path) else "✗"
+            print(f"  {i+1}. {os.path.basename(mzml_file)} -> {os.path.basename(pkl_path)} {pkl_exists}")
+            if i >= 2:  # 처음 3개만 표시
+                break
+    else:
+        print(f"[DIA_PIPELINE] WARNING: mzml_pkl_map is empty!")
+        print(f"[DIA_PIPELINE] PSM data keys: {list(psm_data.keys())}")
+        print(f"[DIA_PIPELINE] Cache directory: {cache_dir}")
+        # 캐시 디렉토리의 실제 pkl 파일들 확인
+        import glob
+
+        actual_pkl_files = glob.glob(f"{cache_dir}/*.pkl")
+        print(f"[DIA_PIPELINE] Actual pkl files found: {[os.path.basename(f) for f in actual_pkl_files]}")
 
     res = pattern_finder.get_fragment_patterns(mzml_pkl_map, psm_path, core, cache_dir=cache_dir)
     return res
@@ -138,7 +200,7 @@ def plot_2d_occupancy(res, rt_bin_size=0.1, mz_bin_size=1.0):
             mzs.append(precursor_mz)
 
     if not rts:
-        print("No data points to plot.")
+        print("[DIA_PIPELINE] No data points to plot.")
         return
 
     rts = np.array(rts)
@@ -188,7 +250,7 @@ def plot_zoomed_occupancy_with_random_ids(
             if rt_range[0] <= scan_rt <= rt_range[1] and mz_range[0] <= precursor_mz <= mz_range[1]:
                 points.append((psm_id, scan_rt, precursor_mz))
     if not points:
-        print("No data points in the specified region.")
+        print("[DIA_PIPELINE] No data points in the specified region.")
         return
 
     # 2) Define bin edges within the zoomed region

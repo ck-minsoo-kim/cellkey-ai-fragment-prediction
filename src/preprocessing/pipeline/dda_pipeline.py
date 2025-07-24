@@ -1,3 +1,4 @@
+import os
 import pickle
 import sys
 from parser import mzml_parser
@@ -13,36 +14,102 @@ if str(parent_dir) not in sys.path:
 from config import config
 
 
-def run_pipeline(psm_parser_cls: object, psm_path: str, mzml_dir: str, core=None, cache_fname="mzmls_dda.pkl"):
+def run_pipeline(
+    psm_parser_cls: object, psm_path: str, mzml_dir: str, core=None, cache_fname="mzmls_dda.pkl", cache_dir=None
+):
     # Config에서 기본값 사용
     if core is None:
         core = config.n_cpu
     cache_path = Path(cache_fname)
 
-    # 1) 캐시 파일이 있으면 바로 로드
+    # cache_dir가 지정되지 않으면 기본값 사용
+    if cache_dir is None:
+        cache_dir = os.path.dirname(psm_path)  # PSM 파일과 같은 디렉토리
+
+    # 1) 전체 캐시 파일이 있으면 바로 로드 (기존 방식)
     if cache_path.exists():
-        print(f"Loading cached mzmls from {cache_fname}...")
+        print(f"[DDA] Loading cached mzmls from {cache_fname}...")
         with cache_path.open("rb") as f:
             mzmls = pickle.load(f)
-
     else:
-        print("Parsing PSM data and building interest scans...")
+        print("[DDA] Parsing PSM data and building interest scans...")
         psm_data = psm_parser_cls(psm_path).parse()
         interest_scans = {mzml_name: interest_scan_constructor(psm_data[mzml_name]) for mzml_name in psm_data}
-        for mzml_name, scans in interest_scans.items():
-            print(f"{mzml_name} has {len(scans)} interest scans.")
-        mzmls = mzml_parser.mzml_handler(mzml_dir, psm_data, interest_scans, core, "dda")
-        with cache_path.open("wb") as f:
-            pickle.dump(mzmls, f, protocol=pickle.HIGHEST_PROTOCOL)
+
+        # 개별 pkl 파일 확인 (DIA와 동일한 방식)
+        print("[DDA] Checking for existing individual pkl files...")
+        existing_pkl_map = {}
+        missing_mzml_files = []
+
+        for mzml_name in psm_data.keys():
+            base_name = os.path.splitext(mzml_name)[0]
+            pkl_path = os.path.join(cache_dir, f"{base_name}.pkl")
+
+            if os.path.exists(pkl_path):
+                mzml_path = os.path.join(mzml_dir, mzml_name)
+                existing_pkl_map[mzml_path] = pkl_path
+                print(f"[DDA] Found existing pkl: {base_name}.pkl")
+            else:
+                missing_mzml_files.append(mzml_name)
+                print(f"[DDA] Missing pkl for: {mzml_name}")
+
+        # 새로 처리해야 할 파일들만 처리
+        if missing_mzml_files:
+            print(f"[DDA] Processing {len(missing_mzml_files)} missing mzML files...")
+            filtered_psm_data = {name: psm_data[name] for name in missing_mzml_files if name in psm_data}
+            filtered_interest_scans = {
+                name: interest_scans[name] for name in missing_mzml_files if name in interest_scans
+            }
+
+            for mzml_name, scans in filtered_interest_scans.items():
+                print(f"{mzml_name} has {len(scans)} interest scans.")
+
+            new_mzmls = mzml_parser.mzml_handler(mzml_dir, filtered_psm_data, filtered_interest_scans, core, "dda")
+
+            # 기존 pkl에서 로드한 데이터와 새로 처리한 데이터 합치기
+            mzmls = {}
+
+            # 기존 pkl 파일들 로드
+            for mzml_path, pkl_path in existing_pkl_map.items():
+                try:
+                    with open(pkl_path, "rb") as f:
+                        mzml_data = pickle.load(f)
+                    mzmls[mzml_path] = mzml_data
+                    print(f"[DDA] Loaded existing data for {os.path.basename(mzml_path)}")
+                except Exception as e:
+                    print(f"[DDA] Failed to load {pkl_path}: {str(e)}")
+
+            # 새로 처리된 데이터 추가
+            mzmls.update(new_mzmls)
+        else:
+            print("[DDA] All pkl files already exist, loading from individual files")
+            mzmls = {}
+            for mzml_path, pkl_path in existing_pkl_map.items():
+                try:
+                    with open(pkl_path, "rb") as f:
+                        mzml_data = pickle.load(f)
+                    mzmls[mzml_path] = mzml_data
+                    print(f"[DDA] Loaded existing data for {os.path.basename(mzml_path)}")
+                except Exception as e:
+                    print(f"[DDA] Failed to load {pkl_path}: {str(e)}")
+
+        # 전체 캐시 파일로도 저장 (하위 호환성)
+        try:
+            with cache_path.open("wb") as f:
+                pickle.dump(mzmls, f, protocol=pickle.HIGHEST_PROTOCOL)
+            print(f"[DDA] Saved combined cache to {cache_fname}")
+        except Exception as e:
+            print(f"[DDA] Failed to save combined cache: {str(e)}")
+
+    print(f"[DDA] Total loaded: {len(mzmls)} mzML files")
     for mzmlname in mzmls:
-        print(f"Loaded {mzmlname} with {len(mzmls[mzmlname])} precursors.")
+        print(f"[DDA] {os.path.basename(mzmlname)}: {len(mzmls[mzmlname])} precursors")
         total_scans = 0
         for precursor_id in mzmls[mzmlname]:
             total_scans += len(mzmls[mzmlname][precursor_id])
-            # print(f"  Precursor {precursor_id} has {len(mzmls[mzmlname][precursor_id])} scans.")
-    print(f"Total scans across all precursors: {total_scans}")
-    res = pattern_finder.get_fragment_patterns(mzmls, "dda")
+        print(f"[DDA] Total scans in {os.path.basename(mzmlname)}: {total_scans}")
 
+    res = pattern_finder.get_fragment_patterns(mzmls, "dda")
     return res
 
 
