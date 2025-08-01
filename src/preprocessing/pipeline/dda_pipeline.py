@@ -64,7 +64,54 @@ def run_pipeline(
             for mzml_name, scans in filtered_interest_scans.items():
                 print(f"{mzml_name} has {len(scans)} interest scans.")
 
-            new_mzmls = mzml_parser.mzml_handler(mzml_dir, filtered_psm_data, filtered_interest_scans, core, "dda")
+            # mzML 처리 실행 (반환값은 사용하지 않음, 에러 발생 시에만 예외 발생)
+            try:
+                mzml_parser.mzml_handler(mzml_dir, filtered_psm_data, filtered_interest_scans, core, "dda")
+                print("[DDA] mzML processing completed successfully")
+            except Exception as e:
+                print(f"[DDA] ❌ mzML processing failed: {str(e)}")
+                raise  # 에러를 그대로 전파하여 전체 프로세스 중단
+
+            # 실제 생성된 pkl 파일들을 확인하고 new_mzmls 구성
+            print("[DDA] Building data map from actual generated pkl files...")
+            new_mzmls = {}
+
+            for mzml_name in missing_mzml_files:
+                base_name = os.path.splitext(mzml_name)[0]  # 확장자 제거
+                pkl_path = os.path.join(cache_dir, f"{base_name}.pkl")
+
+                if os.path.exists(pkl_path):
+                    try:
+                        with open(pkl_path, "rb") as f:
+                            mzml_data = pickle.load(f)
+                        mzml_path = os.path.join(mzml_dir, mzml_name)
+                        new_mzmls[mzml_path] = mzml_data
+                        file_size_mb = os.path.getsize(pkl_path) / 1024 / 1024
+                        print(f"[DDA] ✓ Loaded: {base_name}.pkl ({file_size_mb:.1f}MB)")
+                    except Exception as e:
+                        print(f"[DDA] ✗ Failed to load {pkl_path}: {str(e)}")
+                        raise RuntimeError(f"Failed to load generated pkl file {pkl_path}: {str(e)}")
+                else:
+                    print(f"[DDA] ✗ Missing expected pkl: {base_name}.pkl")
+
+            # 예상한 파일 수와 실제 생성된 파일 수 검증
+            expected_count = len(missing_mzml_files)
+            actual_count = len(new_mzmls)
+
+            if actual_count != expected_count:
+                missing_files = []
+                for mzml_name in missing_mzml_files:
+                    base_name = os.path.splitext(mzml_name)[0]
+                    pkl_path = os.path.join(cache_dir, f"{base_name}.pkl")
+                    if not os.path.exists(pkl_path):
+                        missing_files.append(f"{base_name}.pkl")
+
+                error_msg = f"DDA mzML processing incomplete: Expected {expected_count} pkl files, found {actual_count}"
+                print(f"[DDA] ❌ CRITICAL ERROR: {error_msg}")
+                print(f"[DDA] Missing files: {missing_files}")
+                raise RuntimeError(f"{error_msg}. Missing files: {missing_files}")
+
+            print(f"[DDA] ✅ Successfully loaded all {actual_count} expected pkl files")
 
             # 기존 pkl에서 로드한 데이터와 새로 처리한 데이터 합치기
             mzmls = {}

@@ -690,6 +690,107 @@ def cleanup_temp_project(local_project_path):
         print(f"[WARN] Failed to cleanup {local_project_path}: {str(e)}")
 
 
+def cleanup_batch_intermediate_files(local_project_path, batch_files):
+    """
+    배치 처리 완료 후 중간 파일들을 삭제합니다.
+    - 프로젝트 디렉토리의 모든 mzML 파일 삭제
+    - 캐시 디렉토리의 summation.pkl을 제외한 모든 pkl 파일 삭제
+
+    Args:
+        local_project_path: 로컬 프로젝트 디렉토리 경로
+        batch_files: 사용하지 않음 (하위 호환성을 위해 유지)
+    """
+    if not os.path.exists(local_project_path):
+        print(f"[CLEANUP] Directory {local_project_path} does not exist, skipping cleanup")
+        return
+
+    print(f"[CLEANUP] Starting cleanup for project: {local_project_path}")
+
+    deleted_count = 0
+    deleted_size_mb = 0
+    preserved_count = 0
+
+    # mzml_cache 디렉토리 경로
+    mzml_cache_dir = os.path.join(local_project_path, "mzml_cache")
+
+    try:
+        # 1. 프로젝트 디렉토리의 모든 mzML 파일 삭제
+        import glob
+
+        mzml_patterns = [os.path.join(local_project_path, "*.mzML"), os.path.join(local_project_path, "*.mzml")]
+
+        print(f"[CLEANUP] 1. Deleting mzML files from project directory...")
+        for pattern in mzml_patterns:
+            mzml_files = glob.glob(pattern)
+            for mzml_file in mzml_files:
+                try:
+                    file_size_mb = os.path.getsize(mzml_file) / 1024 / 1024
+                    os.remove(mzml_file)
+                    deleted_count += 1
+                    deleted_size_mb += file_size_mb
+                    print(f"[CLEANUP]   ✓ Deleted: {os.path.basename(mzml_file)} ({file_size_mb:.1f}MB)")
+                except Exception as e:
+                    print(f"[CLEANUP]   ✗ Failed to delete {os.path.basename(mzml_file)}: {str(e)}")
+
+        # 2. 캐시 디렉토리의 pkl 파일들 처리
+        if os.path.exists(mzml_cache_dir):
+            print(f"[CLEANUP] 2. Processing pkl files in cache directory...")
+
+            # 모든 pkl 파일 찾기
+            pkl_files = glob.glob(os.path.join(mzml_cache_dir, "*.pkl"))
+
+            for pkl_file in pkl_files:
+                filename = os.path.basename(pkl_file)
+
+                if filename.endswith("_summation.pkl"):
+                    # summation.pkl 파일은 보존
+                    file_size_mb = os.path.getsize(pkl_file) / 1024 / 1024
+                    print(f"[CLEANUP]   ✓ Preserving: {filename} ({file_size_mb:.1f}MB)")
+                    preserved_count += 1
+                else:
+                    # 나머지 pkl 파일들은 삭제
+                    try:
+                        file_size_mb = os.path.getsize(pkl_file) / 1024 / 1024
+                        os.remove(pkl_file)
+                        deleted_count += 1
+                        deleted_size_mb += file_size_mb
+                        print(f"[CLEANUP]   ✓ Deleted: {filename} ({file_size_mb:.1f}MB)")
+                    except Exception as e:
+                        print(f"[CLEANUP]   ✗ Failed to delete {filename}: {str(e)}")
+        else:
+            print(f"[CLEANUP] 2. Cache directory does not exist: {mzml_cache_dir}")
+
+        # 3. 빈 디렉토리 정리
+        if os.path.exists(mzml_cache_dir):
+            try:
+                remaining_files = os.listdir(mzml_cache_dir)
+                if not remaining_files:
+                    os.rmdir(mzml_cache_dir)
+                    print(f"[CLEANUP] 3. Removed empty cache directory")
+                else:
+                    summation_files = [f for f in remaining_files if f.endswith("_summation.pkl")]
+                    print(
+                        f"[CLEANUP] 3. Cache directory contains {len(remaining_files)} files ({len(summation_files)} summation files)"
+                    )
+            except Exception as e:
+                print(f"[CLEANUP] 3. Failed to check cache directory: {str(e)}")
+
+        # 결과 요약
+        if deleted_count > 0:
+            deleted_size_gb = deleted_size_mb / 1024
+            print(f"\n[CLEANUP] ✅ Cleanup completed:")
+            print(f"[CLEANUP]   - Deleted: {deleted_count} files ({deleted_size_gb:.2f}GB freed)")
+            print(f"[CLEANUP]   - Preserved: {preserved_count} summation.pkl files")
+        else:
+            print(f"\n[CLEANUP] No files were deleted")
+
+    except Exception as e:
+        print(f"[ERROR] Failed to cleanup intermediate files: {str(e)}")
+        import traceback
+
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
+
+
 def find_report_file(project_dir):
     """
     프로젝트 디렉터리에서 report.tsv 파일을 찾습니다.
@@ -1189,6 +1290,10 @@ def bulk_run(
                                     print(f"[INFO] Successfully processed Batch {batch_idx} of {project}")
                                     # 배치 완료 플래그 생성
                                     create_batch_completion_flag(output_root, project, batch_idx)
+
+                                    # 배치 처리 완료 후 해당 배치의 mzML 파일들 정리 (실제 다운로드된 파일들만)
+                                    print(f"[INFO] Cleaning up mzML files for completed Batch {batch_idx}")
+                                    cleanup_batch_intermediate_files(local_project_path, needed_files)
                                 else:
                                     print(
                                         f"[ERROR] main.py failed for Batch {batch_idx} of {project} with exit code {result.returncode}"
@@ -1252,6 +1357,10 @@ def bulk_run(
                                     print(f"[INFO] Successfully processed Batch {batch_idx} of {project}")
                                     # 배치 완료 플래그 생성
                                     create_batch_completion_flag(output_root, project, batch_idx)
+
+                                    # 배치 처리 완료 후 해당 배치의 mzML 파일들 정리 (실제 다운로드된 파일들만)
+                                    print(f"[INFO] Cleaning up mzML files for completed Batch {batch_idx}")
+                                    cleanup_batch_intermediate_files(local_project_path, needed_files)
                                 else:
                                     print(
                                         f"[ERROR] main.py failed for Batch {batch_idx} of {project} with exit code {result.returncode}"
@@ -1407,8 +1516,8 @@ def bulk_run(
                     else:
                         print(f"[WARN] Skip {project} (failed to download from NAS)")
 
-                # 테스트용으로 첫 번째 프로젝트만 처리
-                break
+                # # 테스트용으로 첫 번째 프로젝트만 처리
+                # break
 
             except Exception as e:
                 project_success = False

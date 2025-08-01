@@ -23,45 +23,53 @@ def _worker(args):
     """
     각 mzML 파일을 파싱하여 fragment pattern을 추출하고, 개별 pkl로 저장.
     이미 pkl이 있으면 brute_force=False일 때는 건너뜀.
+    프로세스 hanging 방지를 위한 안전한 예외 처리 포함.
     """
     import gc
+    import traceback
 
-    mzml_file, interest_rt, mode, rt_tol, cache_dir, brute_force = args
-    base = os.path.splitext(os.path.basename(mzml_file))[0]
-    cache_path = os.path.join(cache_dir, f"{base}.pkl")
-    if os.path.exists(cache_path) and not brute_force:
-        print(f"[SKIP] {cache_path} already exists.")
+    try:
+        mzml_file, interest_rt, mode, rt_tol, cache_dir, brute_force = args
+        base = os.path.splitext(os.path.basename(mzml_file))[0]
+        cache_path = os.path.join(cache_dir, f"{base}.pkl")
+        if os.path.exists(cache_path) and not brute_force:
+            print(f"[SKIP] {cache_path} already exists.")
+            return mzml_file, cache_path
+
+        # 파일이 존재하는지 확인
+        if not os.path.exists(mzml_file):
+            print(f"[ERROR] mzML file not found: {mzml_file}")
+            return mzml_file, None
+
+        print(f"[RUN] Processing {mzml_file}")
+        result = find_peaks(mzml_file, interest_rt, mode, rt_tol)
+
+        # 결과에 PSM 개수 정보 추가
+        if result:
+            psm_count = len(result)
+            print(f"[INFO] Found {psm_count} PSMs in {os.path.basename(mzml_file)}")
+        else:
+            print(f"[WARN] No PSMs found in {os.path.basename(mzml_file)}")
+
+        # pkl 파일로 저장
+        with open(cache_path, "wb") as f:
+            pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
+        print(f"[DONE] Saved {cache_path}")
+
+        print(f"[MEMORY] Worker completed for {os.path.basename(mzml_file)} - process will terminate automatically")
+
         return mzml_file, cache_path
 
-    # 파일이 존재하는지 확인
-    if not os.path.exists(mzml_file):
-        print(f"[ERROR] mzML file not found: {mzml_file}")
-        return mzml_file, None
+    except Exception as e:
+        # 워커 프로세스에서 예외 발생 시 안전한 처리
+        error_msg = f"[WORKER_ERROR] Failed to process {args[0] if args else 'unknown'}: {str(e)}"
+        print(error_msg)
+        print(f"[WORKER_ERROR] Traceback: {traceback.format_exc()}")
 
-    print(f"[RUN] Processing {mzml_file}")
-    result = find_peaks(mzml_file, interest_rt, mode, rt_tol)
+        # 프로세스 종료 시 자동으로 메모리 해제됨
 
-    # 결과에 PSM 개수 정보 추가
-    if result:
-        psm_count = len(result)
-        print(f"[INFO] Found {psm_count} PSMs in {os.path.basename(mzml_file)}")
-    else:
-        print(f"[WARN] No PSMs found in {os.path.basename(mzml_file)}")
-
-    # pkl 파일로 저장
-    with open(cache_path, "wb") as f:
-        pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
-    print(f"[DONE] Saved {cache_path}")
-
-    # 메모리 릴리즈: 결과 객체 삭제 및 가비지 컬렉션
-    del result
-    gc.collect()
-
-    # 현재 메모리 상태 출력
-    avail_gb = psutil.virtual_memory().available / 1024**3
-    print(f"[MEMORY] Released memory after {os.path.basename(mzml_file)}, available: {avail_gb:.1f}GB")
-
-    return mzml_file, cache_path
+        # 실패한 경우에도 파일명과 None 반환하여 프로세스가 hanging되지 않도록 함
+        return args[0] if args else "unknown", None
 
 
 def get_actual_available_memory_gb():
@@ -105,7 +113,7 @@ def calculate_file_based_memory_requirements(tasks):
         if os.path.exists(mzml_file):
             file_size_gb = os.path.getsize(mzml_file) / 1024**3
             # 경험적 데이터: mzML 파일과 거의 동일한 메모리 사용
-            estimated_memory_gb = max(file_size_gb * 1.0, 0.5)
+            estimated_memory_gb = max(file_size_gb * 1.2, 0.5)
             file_memory_reqs.append((mzml_file, file_size_gb, estimated_memory_gb))
             total_estimated_memory += estimated_memory_gb
             print(
@@ -139,96 +147,101 @@ def dynamic_pool_worker(tasks, est_mem_per_job_gb=None, max_mem_gb=None):
     print(f"[MZML] Total estimated memory needed: {total_estimated_memory:.1f}GB")
     print(f"[MZML] Max memory limit: {max_mem_gb:.1f}GB")
 
-    # 동시 실행 가능한 최대 작업 수 계산 (메모리 기준)
-    if total_estimated_memory <= max_mem_gb:
-        max_concurrent = len(tasks)
-        print(f"[MZML] All {len(tasks)} files can run concurrently")
-    else:
-        # 메모리가 부족하면 순차적으로 실행해야 할 수도 있음
-        max_concurrent = max(1, int(max_mem_gb * 0.8 / (total_estimated_memory / len(tasks))))
-        print(f"[MZML] Memory limited to {max_concurrent} concurrent jobs")
+    # 동적 메모리 관리: 메모리 30% 이상일 때만 새 작업 추가
+    print(f"[MZML] Using dynamic memory-based processing with 30% minimum memory threshold")
 
     results = []
     running = []
     pending_tasks = list(enumerate(tasks))  # (index, task) 형태로 저장
 
-    # Pool 생성
-    max_workers = min(max_concurrent, len(tasks))
+    # Pool 생성 - context manager 사용으로 더 안전한 관리
+    max_workers = min(len(tasks), 10)  # 최대 10개까지만
     print(f"[MZML] Using Pool with max_workers={max_workers}")
-    pool = Pool(processes=max_workers)
+    print(f"[MZML] Each worker will process 1 task and then terminate (maxtasksperchild=1)")
 
-    while pending_tasks or running:
-        # 메모리 상태 확인
-        avail_gb = get_actual_available_memory_gb()
-        psutil_avail_gb = psutil.virtual_memory().available / 1024**3
-        running = [(r, idx, mem) for r, idx, mem in running if not r.ready()]
-
-        # 새로운 작업 시작 가능한지 확인
-        if pending_tasks and len(running) < max_concurrent:
-            # 다음 작업의 메모리 요구량 확인
-            next_idx, next_task = pending_tasks[0]
-            _, _, required_memory = file_memory_reqs[next_idx]
-
-            # 메모리 여유가 충분한지 확인 (요구량 + 20% 버퍼)
-            required_with_buffer = required_memory * 1.2
-            min_available = max_mem_gb * 0.2  # 전체의 20%는 여유 확보
-
-            can_add_worker = avail_gb > required_with_buffer and avail_gb > min_available
-
-            if can_add_worker:
-                r = pool.apply_async(_worker, (next_task,))
-                running.append((r, next_idx, required_memory))
-                pending_tasks.pop(0)
-
-                mzml_name = os.path.basename(next_task[0])
-                print(
-                    f"[MZML] Started job {next_idx+1}/{len(tasks)}: {mzml_name} (need: {required_memory:.1f}GB, running: {len(running)}, avail: {avail_gb:.1f}GB)"
-                )
-            else:
-                # 메모리 부족으로 대기 중
-                if hasattr(dynamic_pool_worker, "last_debug_time"):
-                    if time.time() - dynamic_pool_worker.last_debug_time > 15:
-                        remaining = len(pending_tasks)
-                        print(
-                            f"[MZML] Memory limited: {remaining} tasks waiting, {len(running)} running, need: {required_with_buffer:.1f}GB, avail: {avail_gb:.1f}GB"
-                        )
-                        dynamic_pool_worker.last_debug_time = time.time()
-                else:
-                    dynamic_pool_worker.last_debug_time = time.time()
-
-        # 완료된 작업 결과 수집
-        done_workers = [(r, idx, mem) for r, idx, mem in running if r.ready()]
-        for r, task_idx, used_memory in done_workers:
-            try:
-                result = r.get()
-                print(f"[MZML] Worker result: {result}")
-                if result is not None and len(result) >= 2:
-                    mzml_file, cache_path = result[0], result[1]
-                    if cache_path is not None:
-                        results.append(result)
-                        mzml_name = os.path.basename(mzml_file)
-                        print(
-                            f"[MZML] Completed job: {mzml_name} (freed: {used_memory:.1f}GB, running: {len(running)-1}, avail: {get_actual_available_memory_gb():.1f}GB)"
-                        )
-                    else:
-                        print(f"[MZML] Job failed: cache_path is None for {result[0]}")
-                else:
-                    print(f"[MZML] Job failed: invalid result format {result}")
-                running = [(r2, idx2, mem2) for r2, idx2, mem2 in running if r2 != r]
-            except Exception as e:
-                import traceback
-
-                print(f"[MZML] Job failed: {str(e)}")
-                print(f"[MZML] Traceback: {traceback.format_exc()}")
-                running = [(r2, idx2, mem2) for r2, idx2, mem2 in running if r2 != r]
-
-        # 작업이 진행되지 않으면 잠시 대기
-        if pending_tasks and len(running) >= max_concurrent:
+    with Pool(processes=max_workers, maxtasksperchild=1) as pool:
+        while pending_tasks or running:
+            # 메모리 체크 후 2초 대기 (로그 출력 제어)
             time.sleep(2)
 
-    pool.close()
-    pool.join()
-    print(f"[MZML] All {len(tasks)} mzML files processed")
+            # 메모리 상태 확인
+            system_avail_gb = get_actual_available_memory_gb()
+            running = [(r, idx, mem) for r, idx, mem in running if not r.ready()]
+
+            # 실행 중인 작업들의 메모리 요구량 합산
+            running_memory_gb = sum(mem for r, idx, mem in running)
+
+            # 실제 여유 메모리 = 시스템 여유 메모리 - 실행 중인 작업들의 예상 메모리
+            actual_avail_gb = system_avail_gb - running_memory_gb
+
+            # 메모리 사용률 계산 (실제 여유 메모리 기준)
+            memory_available_percent = (actual_avail_gb / max_mem_gb) * 100
+
+            if pending_tasks:
+                print(f"[MZML] Memory status: {memory_available_percent:.1f}% available ({actual_avail_gb:.1f}GB)")
+                print(
+                    f"[MZML]   System available: {system_avail_gb:.1f}GB, Running tasks using: {running_memory_gb:.1f}GB"
+                )
+
+            # 새로운 작업 시작 가능한지 확인
+            if pending_tasks and memory_available_percent >= 30:
+                next_idx, next_task = pending_tasks[0]
+                _, _, required_memory = file_memory_reqs[next_idx]
+
+                # 새 작업을 추가한 후의 여유 메모리 계산
+                projected_avail_gb = actual_avail_gb - required_memory
+                projected_available_percent = (projected_avail_gb / max_mem_gb) * 100
+
+                # 새 작업 추가 후에도 최소 15% 이상의 메모리 여유가 있는지 확인
+                if projected_available_percent >= 15:
+                    # 작업 시작
+                    r = pool.apply_async(_worker, (next_task,))
+                    running.append((r, next_idx, required_memory))
+                    pending_tasks.pop(0)
+
+                    mzml_name = os.path.basename(next_task[0])
+                    print(
+                        f"[MZML] ✅ Started job {next_idx+1}/{len(tasks)}: {mzml_name} (need: {required_memory:.1f}GB)"
+                    )
+                    print(
+                        f"[MZML]   Projected available after start: {projected_avail_gb:.1f}GB ({projected_available_percent:.1f}%)"
+                    )
+                else:
+                    print(
+                        f"[MZML] ⚠️  Next task needs {required_memory:.1f}GB, but would leave only {projected_available_percent:.1f}% memory (< 15%)"
+                    )
+                    print(f"[MZML] ⚠️  Waiting for running tasks to complete before starting new task")
+
+            elif pending_tasks:
+                # 메모리 부족으로 대기 중
+                print(
+                    f"[MZML] ⚠️  Memory insufficient ({memory_available_percent:.1f}% < 30%), waiting for tasks to complete..."
+                )
+
+            # 완료된 작업 결과 수집
+            done_workers = [(r, idx, mem) for r, idx, mem in running if r.ready()]
+
+            for r, task_idx, used_memory in done_workers:
+                try:
+                    result = r.get()
+                    if result is not None and len(result) >= 2:
+                        mzml_file, cache_path = result[0], result[1]
+                        if cache_path is not None:
+                            results.append(result)
+                            mzml_name = os.path.basename(mzml_file)
+                            print(f"[MZML] ✅ Completed: {mzml_name} (freed: {used_memory:.1f}GB)")
+                        else:
+                            print(f"[MZML] ❌ Failed: cache_path is None for {result[0]}")
+                    else:
+                        print(f"[MZML] ❌ Failed: invalid result format {result}")
+                    running = [(r2, idx2, mem2) for r2, idx2, mem2 in running if r2 != r]
+                except Exception as e:
+                    print(f"[MZML] ❌ Job failed: {str(e)}")
+                    running = [(r2, idx2, mem2) for r2, idx2, mem2 in running if r2 != r]
+
+    # with 블록 종료 시 Pool이 자동으로 정리됨
+    print(f"[MZML] All {len(tasks)} mzML files processed - Pool closed automatically")
+
     return results
 
 
@@ -265,8 +278,11 @@ def mzml_handler(
         mzml_files = glob.glob(f"{mzml_dir}/*.mzML")
         print(f"[INFO] Found {len(mzml_files)} mzML files in directory")
 
-        # 다양한 매칭 방법 시도
+        # 정확한 매칭을 우선하고, 부분 매칭은 더 엄격하게 처리
         matched = False
+        exact_match = None
+        partial_matches = []
+
         for mzml_path in mzml_files:
             mzml_basename = os.path.basename(mzml_path)
             mzml_name_no_ext = os.path.splitext(mzml_basename)[0]
@@ -274,17 +290,34 @@ def mzml_handler(
             print(f"[INFO] Checking mzML file: {mzml_path}")
             print(f"[DEBUG] Comparing: '{mzml_filename}' vs '{mzml_basename}' vs '{mzml_name_no_ext}'")
 
-            # 여러 방법으로 매칭 시도
-            if (
-                mzml_filename == mzml_basename
-                or mzml_filename == mzml_name_no_ext
-                or mzml_filename in mzml_basename
-                or mzml_name_no_ext in mzml_filename
-            ):
-                print(f"[INFO] Matched mzML file: {mzml_path} <-> {mzml_filename} (PSMs: {psm_count})")
-                tasks.append((mzml_path, interests[mzml_filename], mode, rt_tol, cache_dir, brute_force))
-                matched = True
+            # 1. 정확한 매칭 우선 확인
+            if mzml_filename == mzml_basename or mzml_filename == mzml_name_no_ext:
+                print(f"[INFO] Exact match found: {mzml_path} <-> {mzml_filename} (PSMs: {psm_count})")
+                exact_match = mzml_path
                 break
+
+            # 2. 부분 매칭 수집 (더 엄격한 조건)
+            elif (mzml_filename in mzml_basename and len(mzml_filename) >= 3) or (
+                mzml_name_no_ext in mzml_filename and len(mzml_name_no_ext) >= 3
+            ):
+                partial_matches.append(mzml_path)
+                print(f"[DEBUG] Partial match candidate: {mzml_path} <-> {mzml_filename}")
+
+        # 매칭 결과 처리
+        if exact_match:
+            print(f"[INFO] Using exact match: {exact_match} <-> {mzml_filename} (PSMs: {psm_count})")
+            tasks.append((exact_match, interests[mzml_filename], mode, rt_tol, cache_dir, brute_force))
+            matched = True
+        elif len(partial_matches) == 1:
+            # 부분 매칭이 유일한 경우에만 사용
+            print(f"[INFO] Using unique partial match: {partial_matches[0]} <-> {mzml_filename} (PSMs: {psm_count})")
+            tasks.append((partial_matches[0], interests[mzml_filename], mode, rt_tol, cache_dir, brute_force))
+            matched = True
+        elif len(partial_matches) > 1:
+            print(
+                f"[WARNING] Multiple partial matches found for '{mzml_filename}': {[os.path.basename(p) for p in partial_matches]}"
+            )
+            print(f"[WARNING] Skipping ambiguous match to avoid errors")
 
         if not matched:
             print(f"[WARNING] No matching mzML file found for PSM file: {mzml_filename}")
@@ -296,13 +329,18 @@ def mzml_handler(
         print(f"[WARNING] No tasks created! No matching mzML files found.")
         return {}
 
-    results = dynamic_pool_worker(tasks)
-    print(f"[MZML_HANDLER] dynamic_pool_worker returned {len(results)} results")
+    try:
+        print("[MZML_HANDLER] Using Pool with maxtasksperchild=1 (workers terminate after 1 task)")
+        dynamic_pool_worker(tasks)
+        print(f"[MZML_HANDLER] dynamic_pool_worker completed processing {len(tasks)} tasks")
+        print(f"[MZML_HANDLER] Note: pkl files should be verified by checking actual file existence, not return values")
 
-    final_dict = {mzml_file: cache_path for mzml_file, cache_path in results}
-    print(f"[MZML_HANDLER] Final dictionary has {len(final_dict)} entries")
+        # 성공적으로 완료되면 None 반환 (호출자가 glob으로 실제 파일 확인해야 함)
+        return None
 
-    return final_dict
+    except Exception as e:
+        print(f"[MZML_HANDLER] ❌ CRITICAL ERROR during mzML processing: {str(e)}")
+        raise RuntimeError(f"mzML processing failed: {str(e)}. All processing must stop.")
 
 
 def find_peaks(mzml_file, interest, mode, rt_tol):
@@ -326,6 +364,7 @@ def find_peaks(mzml_file, interest, mode, rt_tol):
 
     index_re = re.compile(b'.*idRef="[^"]*scan=(?P<ID>\\d+)"[^>]*>(?P<offset>\\d+)</offset>')
 
+    reader = None
     try:
         reader = pymzml.run.Reader(mzml_file, index_re=index_re)
         instrument_name = reader.info.get("instrument_name", "")
