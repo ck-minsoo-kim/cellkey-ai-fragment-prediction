@@ -1,0 +1,6 @@
+[core]
+    remote = localstore
+['remote "houston_repo"']
+    url = /NAS_Houston_AIBI/DVC_NeurOps
+['remote "localstore"']
+    url = /nvme2/NeurOps_data/dvc
