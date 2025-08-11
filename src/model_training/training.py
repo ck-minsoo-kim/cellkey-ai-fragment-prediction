@@ -12,6 +12,8 @@ from torch.utils.tensorboard import SummaryWriter
 # ESM2 임베딩을 위한 huggingface transformers 사용 예시
 from transformers import EsmModel, EsmTokenizer
 
+from models import Pep2FragBiLSTM
+
 
 def normalize_frag(frag):
     frag = np.array(frag)
@@ -43,6 +45,9 @@ class Pep2FragDataset(Dataset):
                     row = dict(zip(col, line.strip().split("\t")))
                     precursor = row["precursor_id"]
                     frag_str = row["ion_intensity"]
+                    appearance = row["total_mzml_count"]
+                    if appearance < 2:
+                        continue
                     seq, charge = precursor[:-1], int(precursor[-1])
                     frag = [float(x) for x in frag_str.split(",")]
                     self.samples.append((seq, charge, frag))
@@ -115,20 +120,80 @@ class Pep2FragModel(nn.Module):
 #         return out
 
 
-def pcc_loss(pred, target, mask):
-    # mask: 0/1, shape [B, L]
-    pred = pred * mask
-    target = target * mask
-    pred_mean = pred.sum(dim=1, keepdim=True) / mask.sum(dim=1, keepdim=True).clamp(min=1)
-    target_mean = target.sum(dim=1, keepdim=True) / mask.sum(dim=1, keepdim=True).clamp(min=1)
-    pred_centered = pred - pred_mean
-    target_centered = target - target_mean
-    numerator = (pred_centered * target_centered * mask).sum(dim=1)
-    denominator = (
-        ((pred_centered**2) * mask).sum(dim=1).sqrt() * ((target_centered**2) * mask).sum(dim=1).sqrt()
-    ).clamp(min=1e-8)
-    pcc = numerator / denominator
-    return 1 - pcc.mean()  # PCC 최대화 → loss 최소화
+# def pcc_loss(pred, target, mask):
+#     # mask: 0/1, shape [B, L]
+#     pred = pred * mask
+#     target = target * mask
+#     pred_mean = pred.sum(dim=1, keepdim=True) / mask.sum(dim=1, keepdim=True).clamp(min=1)
+#     target_mean = target.sum(dim=1, keepdim=True) / mask.sum(dim=1, keepdim=True).clamp(min=1)
+#     pred_centered = pred - pred_mean
+#     target_centered = target - target_mean
+#     numerator = (pred_centered * target_centered * mask).sum(dim=1)
+#     denominator = (
+#         ((pred_centered**2) * mask).sum(dim=1).sqrt() * ((target_centered**2) * mask).sum(dim=1).sqrt()
+#     ).clamp(min=1e-8)
+#     pcc = numerator / denominator
+#     return 1 - pcc.mean()  # PCC 최대화 → loss 최소화
+
+
+def pcc_loss(pred, target, mask, eps=1e-6, weighted=True):
+    """
+    pred, target, mask: [B, L], mask in {0,1} (or bool)
+    returns scalar loss = 1 - mean_PCC  (길이 가중 평균 옵션)
+    """
+    if mask.dtype != pred.dtype:
+        mask = mask.to(pred.dtype)
+
+    # 유효 길이
+    n = mask.sum(dim=1)  # [B]
+    valid = n >= 2
+    if not valid.any():
+        return pred.new_tensor(1.0)
+
+    # 마스크된 평균/제곱평균
+    def masked_mean(x):
+        return (x * mask).sum(dim=1) / (n + eps)
+
+    x = pred.float()
+    y = target.float()
+
+    Ex = masked_mean(x)  # [B]
+    Ey = masked_mean(y)
+    Ex2 = masked_mean(x * x)
+    Ey2 = masked_mean(y * y)
+    Exy = masked_mean(x * y)
+
+    varx = (Ex2 - Ex * Ex).clamp_min(0.0)  # [B]
+    vary = (Ey2 - Ey * Ey).clamp_min(0.0)
+    cov = Exy - Ex * Ey
+
+    denom = (varx.sqrt() * vary.sqrt()).clamp_min(eps)
+    pcc = cov / denom
+
+    # 유효 샘플만 사용
+    pcc = pcc[valid]
+    n_valid = n[valid]
+
+    if weighted:
+        w = n_valid / (n_valid.sum() + eps)  # 길이 가중치
+        mean_pcc = (w * pcc).sum()
+    else:
+        mean_pcc = pcc.mean()
+
+    return (1.0 - mean_pcc).to(pred.dtype)
+
+
+def mixed_pcc_mae_loss(pred, target, mask, lam=0.5):
+    m = mask.bool()
+    p = pred[m].float()
+    t = target[m].float()
+    if p.numel() < 2:
+        return pred.new_tensor(1.0)
+    # PCC 부분
+    loss_pcc = pcc_loss(pred, target, mask, weighted=True)
+    # MAE 부분
+    loss_mae = (p - t).abs().mean()
+    return lam * loss_pcc + (1.0 - lam) * loss_mae
 
 
 @hydra.main(config_path="../../hydra_conf", config_name="config")
@@ -144,7 +209,7 @@ def main(cfg: DictConfig):
     val_loader = DataLoader(val_ds, batch_size=cfg.train.batch_size)
 
     # 모델
-    model = Pep2FragModel(
+    model = Pep2FragBiLSTM(
         esm_model_name=cfg.model.esm_model,
         d_model=cfg.model.d_model,
         nhead=cfg.model.nhead,
@@ -165,14 +230,37 @@ def main(cfg: DictConfig):
         # pcc.reset()
         # mae.reset()
         model.train()
+        all_train_preds, all_train_targets, all_train_masks = [], [], []
         for pep, charge, frag, mask in train_loader:
             pred = model(pep, charge)
             target = frag.to(accelerator.device)
             mask = mask.to(accelerator.device)
-            loss = pcc_loss(pred, target, mask)
+            loss = mixed_pcc_mae_loss(pred, target, mask)
             accelerator.backward(loss)
             optimizer.step()
             optimizer.zero_grad()
+
+            # training 중에도 예측값들을 수집
+            all_train_preds.append(pred)
+            all_train_targets.append(target)
+            all_train_masks.append(mask)
+
+        # training 메트릭 계산
+        all_train_preds = torch.cat(all_train_preds)
+        all_train_targets = torch.cat(all_train_targets)
+        all_train_masks = torch.cat(all_train_masks)
+
+        # mask 적용 (flatten 후 mask==1인 값만)
+        train_mask_flat = all_train_masks.bool().view(-1)
+        train_preds_flat = all_train_preds.view(-1)[train_mask_flat]
+        train_targets_flat = all_train_targets.view(-1)[train_mask_flat]
+
+        # training PCC/MAE 계산
+        train_pcc = torchmetrics.functional.pearson_corrcoef(train_preds_flat, train_targets_flat)
+        train_mae = torchmetrics.functional.mean_absolute_error(train_preds_flat, train_targets_flat)
+
+        writer.add_scalar("train/pcc_mean", train_pcc.item(), epoch)
+        writer.add_scalar("train/mae", train_mae.item(), epoch)
 
         # 검증
         model.eval()
@@ -200,8 +288,9 @@ def main(cfg: DictConfig):
 
         writer.add_scalar("val/pcc_mean", val_pcc.item(), epoch)
         writer.add_scalar("val/mae", val_mae.item(), epoch)
-        print(f"Epoch {epoch}: PCC(mean)={val_pcc.item():.3f}, MAE={val_mae.item():.3f}")
-
+        print(
+            f"Epoch {epoch}: Train PCC={train_pcc.item():.3f}, Train MAE={train_mae.item():.3f}, Val PCC={val_pcc.item():.3f}, Val MAE={val_mae.item():.3f}"
+        )
     # 저장
     accelerator.wait_for_everyone()
     if accelerator.is_main_process:

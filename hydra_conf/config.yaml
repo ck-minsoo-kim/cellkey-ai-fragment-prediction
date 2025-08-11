@@ -6,13 +6,13 @@ data:
 
 
 train:
-  batch_size: 2048
+  batch_size: 4096
   lr: 4e-4
-  epochs: 20
+  epochs: 200
 
 model:
   esm_model: "facebook/esm2_t30_150M_UR50D"
   d_model: 512
   nhead: 8
-  num_layers: 4
+  num_layers: 2
   charge_dim: 64
