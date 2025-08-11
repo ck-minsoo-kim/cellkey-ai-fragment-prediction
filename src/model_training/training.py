@@ -131,7 +131,7 @@ def pcc_loss(pred, target, mask):
     return 1 - pcc.mean()  # PCC 최대화 → loss 최소화
 
 
-@hydra.main(config_path="config", config_name="config")
+@hydra.main(config_path="../../hydra_conf", config_name="config")
 def main(cfg: DictConfig):
     accelerator = Accelerator()
     writer = SummaryWriter()
