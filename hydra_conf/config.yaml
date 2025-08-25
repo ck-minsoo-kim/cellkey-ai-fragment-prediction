@@ -1,18 +1,18 @@
 project: pep2frag_project
 
 data:
-  train_csv: ${hydra:runtime.cwd}/MSV000084531_aggregated_precursors_train.parquet
-  val_csv: ${hydra:runtime.cwd}/MSV000084531_aggregated_precursors_val.parquet
+  train_csv: ${hydra:runtime.cwd}/../../results/frag_patterns/all_only_aggregated_train.parquet
+  val_csv: ${hydra:runtime.cwd}/../../results/frag_patterns/all_only_aggregated_val.parquet
 
 
 train:
-  batch_size: 32
-  lr: 1e-4
-  epochs: 20
+  batch_size: 4096
+  lr: 4e-4
+  epochs: 200
 
 model:
   esm_model: "facebook/esm2_t30_150M_UR50D"
   d_model: 512
   nhead: 8
-  num_layers: 4
+  num_layers: 2
   charge_dim: 64
