@@ -1268,10 +1268,19 @@ def bulk_run(
 
                             # main.py 실행 (mzML 디렉토리는 더미로 설정, pkl만 사용됨)
                             try:
+                                # Get the absolute path to main.py (assuming it's in the same directory as this script)
+                                script_dir = os.path.dirname(os.path.abspath(__file__))
+                                main_py_path = os.path.join(script_dir, "main.py")
+                                
+                                print(f"[DEBUG] Current working directory: {os.getcwd()}")
+                                print(f"[DEBUG] Script directory: {script_dir}")
+                                print(f"[DEBUG] main.py path: {main_py_path}")
+                                print(f"[DEBUG] main.py exists: {os.path.exists(main_py_path)}")
+                                
                                 result = subprocess.run(
                                     [
                                         "python",
-                                        "main.py",
+                                        main_py_path,
                                         "--mode",
                                         mode,
                                         "--psm",
@@ -1335,10 +1344,14 @@ def bulk_run(
                             print(f"[INFO] Running main.py for Batch {batch_idx}...")
 
                             try:
+                                # Get the absolute path to main.py
+                                script_dir = os.path.dirname(os.path.abspath(__file__))
+                                main_py_path = os.path.join(script_dir, "main.py")
+                                
                                 result = subprocess.run(
                                     [
                                         "python",
-                                        "main.py",
+                                        main_py_path,
                                         "--mode",
                                         mode,
                                         "--psm",
@@ -1429,10 +1442,14 @@ def bulk_run(
                         print(f"[INFO] Running main.py for {project} (no download needed)...")
 
                         try:
+                            # Get the absolute path to main.py
+                            script_dir = os.path.dirname(os.path.abspath(__file__))
+                            main_py_path = os.path.join(script_dir, "main.py")
+                            
                             result = subprocess.run(
                                 [
                                     "python",
-                                    "main.py",
+                                    main_py_path,
                                     "--mode",
                                     mode,
                                     "--psm",
@@ -1472,10 +1489,14 @@ def bulk_run(
                         print(f"[INFO] Running {project}")
 
                         try:
+                            # Get the absolute path to main.py
+                            script_dir = os.path.dirname(os.path.abspath(__file__))
+                            main_py_path = os.path.join(script_dir, "main.py")
+                            
                             result = subprocess.run(
                                 [
                                     "python",
-                                    "main.py",
+                                    main_py_path,
                                     "--mode",
                                     mode,
                                     "--psm",
